@@ -1,0 +1,20 @@
+steps:
+- name: gcr.io/cloud-builders/docker
+  args:
+  - build
+  - -f
+  - deploy/cluster-ingest/Dockerfile
+  - -t
+  - us-central1-docker.pkg.dev/aiven-sa-demo/search-tools/cluster-ingest
+  - .
+- name: gcr.io/cloud-builders/docker
+  args:
+  - build
+  - -f
+  - deploy/cluster-simulate/Dockerfile
+  - -t
+  - us-central1-docker.pkg.dev/aiven-sa-demo/search-tools/cluster-simulate
+  - .
+images:
+- us-central1-docker.pkg.dev/aiven-sa-demo/search-tools/cluster-ingest
+- us-central1-docker.pkg.dev/aiven-sa-demo/search-tools/cluster-simulate

@@ -1,0 +1,34 @@
+# Compiled Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test Artifacts
+*.test
+*.out
+*.coverprofile
+profile.cov
+
+# Dependency Directories
+# Usually, you ignore 'vendor/' unless you specifically want to commit dependencies
+vendor/
+
+# Go Workspace
+go.work
+go.work.sum
+
+# Environment secrets
+.env
+
+# Editor-specific (Optional, can also be handled globally)
+.idea/
+.vscode/
+
+.DS_Store
+bin/
+
+# Private working notes (internal infra, credentials, benchmarks) — never publish
+context.md
+CONTEXT.md

@@ -1,0 +1,102 @@
+{
+  "version": "1.0",
+  "description": "ILM to ISM conversion rules",
+  "action_mappings": {
+    "rollover": {
+      "status": "supported",
+      "ism_actions": ["rollover"],
+      "param_mappings": {
+        "max_age": "min_index_age",
+        "max_size": "min_size",
+        "max_docs": "min_doc_count",
+        "max_primary_shard_size": "min_primary_shard_size"
+      }
+    },
+    "forcemerge": {
+      "status": "supported",
+      "ism_actions": ["force_merge"],
+      "param_mappings": {
+        "max_num_segments": "max_num_segments"
+      }
+    },
+    "readonly": {
+      "status": "supported",
+      "ism_actions": ["read_only"],
+      "param_mappings": {}
+    },
+    "shrink": {
+      "status": "supported",
+      "ism_actions": ["shrink"],
+      "param_mappings": {
+        "number_of_shards": "num_new_shards"
+      }
+    },
+    "set_priority": {
+      "status": "supported",
+      "ism_actions": ["index_priority"],
+      "param_mappings": {
+        "priority": "priority"
+      }
+    },
+    "delete": {
+      "status": "supported",
+      "ism_actions": ["delete"],
+      "param_mappings": {}
+    },
+    "allocate": {
+      "status": "supported",
+      "ism_actions": ["replica_count", "allocation"],
+      "notes": "Single ILM action splits into two ISM actions. replica_count for number_of_replicas, allocation for require/include/exclude routing.",
+      "param_mappings": {
+        "number_of_replicas": "replica_count.number_of_replicas",
+        "require": "allocation.require",
+        "include": "allocation.include",
+        "exclude": "allocation.exclude"
+      }
+    },
+    "migrate": {
+      "status": "manual",
+      "ism_actions": ["allocation"],
+      "notes": "ILM auto-routes to data tiers. ISM requires explicit node attributes which are cluster-specific. User must provide target node attribute mappings.",
+      "required_input": "target_node_attributes"
+    },
+    "searchable_snapshot": {
+      "status": "unsupported",
+      "ism_actions": [],
+      "notes": "OpenSearch has no frozen tier or searchable snapshot equivalent. Data must be fully materialized on disk or archived."
+    },
+    "downsample": {
+      "status": "partial",
+      "ism_actions": ["rollup"],
+      "notes": "ILM downsample takes a single parameter (fixed_interval) and reduces time-series granularity automatically. ISM rollup requires explicit definition of dimensions, metrics, and target index. The conversion can detect downsample usage and suggest rollup, but the user must define the rollup aggregation configuration because ISM cannot infer it from the data."
+    },
+    "wait_for_snapshot": {
+      "status": "supported",
+      "ism_actions": ["snapshot", "delete"],
+      "notes": "Converted to two sequential ISM states: a snapshot state followed by a transition to the delete state.",
+      "conversion": "split_states"
+    },
+    "unfollow": {
+      "status": "unsupported",
+      "ism_actions": [],
+      "notes": "CCR follower conversion has no direct ISM equivalent."
+    }
+  },
+  "phase_mapping": {
+    "description": "Each ILM phase becomes an ISM state. Transitions use min_index_age from the next phase's min_age.",
+    "supported_phases": ["hot", "warm", "cold", "delete"],
+    "unsupported_phases": ["frozen"]
+  },
+  "template_binding": {
+    "ilm_reference": "settings.index.lifecycle.name",
+    "ilm_rollover_alias": "settings.index.lifecycle.rollover_alias",
+    "ism_reference": "plugins.index_state_management.policy_id",
+    "ism_template": "Defined inside the ISM policy via ism_template.index_patterns"
+  },
+  "statuses": {
+    "supported": "Converts cleanly with no manual intervention",
+    "partial": "Converts but with different semantics - requires review",
+    "manual": "Requires cluster-specific information from the user",
+    "unsupported": "No equivalent in OpenSearch - must be flagged and removed"
+  }
+}

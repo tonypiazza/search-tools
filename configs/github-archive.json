@@ -1,0 +1,332 @@
+{
+  "index_pattern": "{type}",
+  "doc_id_field": "id",
+  "include_types": [
+    "PushEvent", "CreateEvent", "PullRequestEvent", "IssueCommentEvent",
+    "IssuesEvent", "DeleteEvent", "WatchEvent", "PullRequestReviewEvent",
+    "ReleaseEvent", "ForkEvent", "CommitCommentEvent",
+    "PullRequestReviewCommentEvent", "PublicEvent", "GollumEvent", "MemberEvent"
+  ],
+  "route_field": "type",
+  "time_field": "created_at",
+  "template": {
+    "replicas": 0
+  },
+  "shard_overrides": {
+    "PushEvent": 5,
+    "PullRequestEvent": 3,
+    "CreateEvent": 2,
+    "IssueCommentEvent": 2,
+    "IssuesEvent": 1,
+    "DeleteEvent": 1,
+    "WatchEvent": 1,
+    "PullRequestReviewEvent": 1,
+    "PullRequestReviewCommentEvent": 1,
+    "ReleaseEvent": 1,
+    "ForkEvent": 1,
+    "CommitCommentEvent": 1,
+    "PublicEvent": 1,
+    "GollumEvent": 1,
+    "MemberEvent": 1
+  },
+  "mappings": {
+    "PushEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login",
+        "payload.ref": "ref",
+        "payload.size": "commit_count",
+        "payload.distinct_size": "distinct_commit_count"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "strip_prefix", "source": "ref", "target": "ref", "prefix": "refs/heads/"},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    },
+    "CreateEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login",
+        "payload.ref": "ref",
+        "payload.ref_type": "ref_type",
+        "payload.description": "description"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"},
+        {"type": "truncate", "source": "description", "target": "description", "max_len": 500}
+      ]
+    },
+    "DeleteEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login",
+        "payload.ref": "ref",
+        "payload.ref_type": "ref_type"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "strip_prefix", "source": "ref", "target": "ref", "prefix": "refs/heads/"},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    },
+    "PullRequestEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login",
+        "payload.action": "action",
+        "payload.number": "pr_number",
+        "payload.pull_request.title": "pr_title",
+        "payload.pull_request.state": "pr_state",
+        "payload.pull_request.merged": "is_merged",
+        "payload.pull_request.additions": "additions",
+        "payload.pull_request.deletions": "deletions",
+        "payload.pull_request.changed_files": "changed_files"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    },
+    "PullRequestReviewEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login",
+        "payload.action": "action",
+        "payload.review.state": "review_state"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    },
+    "PullRequestReviewCommentEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login",
+        "payload.action": "action",
+        "payload.comment.body": "comment_body"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "truncate", "source": "comment_body", "target": "comment_body", "max_len": 1000},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    },
+    "IssuesEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login",
+        "payload.action": "action",
+        "payload.issue.number": "issue_number",
+        "payload.issue.title": "issue_title",
+        "payload.issue.state": "issue_state"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    },
+    "IssueCommentEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login",
+        "payload.action": "action",
+        "payload.issue.number": "issue_number",
+        "payload.comment.body": "comment_body"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "truncate", "source": "comment_body", "target": "comment_body", "max_len": 1000},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    },
+    "WatchEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login",
+        "payload.action": "action"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    },
+    "ReleaseEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login",
+        "payload.action": "action",
+        "payload.release.tag_name": "tag_name",
+        "payload.release.name": "release_name",
+        "payload.release.prerelease": "is_prerelease"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    },
+    "ForkEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login",
+        "payload.forkee.full_name": "fork_full_name"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    },
+    "CommitCommentEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login",
+        "payload.comment.commit_id": "commit_id",
+        "payload.comment.body": "comment_body"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "truncate", "source": "comment_body", "target": "comment_body", "max_len": 1000},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    },
+    "PublicEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    },
+    "GollumEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    },
+    "MemberEvent": {
+      "include": ["id", "created_at", "public"],
+      "flatten": {
+        "actor.login": "actor_login",
+        "actor.id": "actor_id",
+        "repo.name": "repo_full_name",
+        "repo.id": "repo_id",
+        "org.login": "org_login",
+        "payload.action": "action",
+        "payload.member.login": "member_login"
+      },
+      "transforms": [
+        {"type": "split", "source": "repo_full_name", "target": "repo_owner", "delimiter": "/", "index": 0},
+        {"type": "split", "source": "repo_full_name", "target": "repo_name", "delimiter": "/", "index": -1},
+        {"type": "contains", "source": "actor_login", "target": "is_bot", "substring": "[bot]"},
+        {"type": "time_part", "source": "created_at", "target": "hour_of_day", "part": "hour_of_day"},
+        {"type": "time_part", "source": "created_at", "target": "day_of_week", "part": "day_of_week"}
+      ]
+    }
+  }
+}

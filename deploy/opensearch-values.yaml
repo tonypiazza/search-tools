@@ -1,0 +1,39 @@
+# OpenSearch Helm values for GKE Standard
+# Matches Aiven business-4 plan specs: 3 nodes, 4GB RAM (2GB heap), 80GB disk
+# HTTP TLS disabled for external access; transport TLS enabled for inter-node
+
+replicas: 3
+
+# JVM heap: 2GB (50% of 4GB RAM)
+opensearchJavaOpts: "-Xmx2g -Xms2g"
+
+# Resource limits matching Aiven business-4
+resources:
+  requests:
+    cpu: "1000m"
+    memory: "4Gi"
+  limits:
+    cpu: "2000m"
+    memory: "4Gi"
+
+# 80GB persistent storage per node
+persistence:
+  enabled: true
+  size: 80Gi
+
+# External LoadBalancer for access from outside the cluster
+service:
+  type: LoadBalancer
+
+# Security: auth enabled, HTTP TLS disabled
+config:
+  opensearch.yml: |
+    plugins.security.ssl.http.enabled: false
+    plugins.security.ssl.transport.enabled: true
+    plugins.security.ssl.transport.pemcert_filepath: esnode.pem
+    plugins.security.ssl.transport.pemkey_filepath: esnode-key.pem
+    plugins.security.ssl.transport.pemtrustedcas_filepath: root-ca.pem
+    plugins.security.ssl.transport.enforce_hostname_verification: false
+
+securityConfig:
+  enabled: true

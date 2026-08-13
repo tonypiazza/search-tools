@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cluster-simulate
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cluster-simulate
+  template:
+    metadata:
+      labels:
+        app: cluster-simulate
+    spec:
+      containers:
+      - name: simulate
+        image: us-central1-docker.pkg.dev/aiven-sa-demo/search-tools/cluster-simulate:latest
+        args:
+        - --host=$(HOST)
+        - --auth=basic
+        - --user=$(USER)
+        - --pass=$(PASS)
+        - --mode=balanced
+        - --write-rate=500
+        - --read-rate=200
+        - --workers=8
+        env:
+        - name: HOST
+          value: "http://es-source-es-http:9200"
+        - name: USER
+          value: "elastic"
+        - name: PASS
+          valueFrom:
+            secretKeyRef:
+              name: es-source-es-elastic-user
+              key: elastic
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+          limits:
+            cpu: "1"
+            memory: 512Mi

@@ -1,0 +1,13 @@
+distribution=elasticsearch
+nodes=4
+indices=28
+total_docs=27358763
+workload_pattern=write-heavy
+burst_factor=1.5
+indexing_rate=1176
+search_rate=284
+heap_avg=37
+heap_max=59
+security_enabled=true
+auth_methods=file,native
+ilm_policies=46

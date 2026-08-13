@@ -1,0 +1,55 @@
+# Elasticsearch 8.x Helm values for GKE Standard
+# Matches Aiven business-4 plan specs: 3 nodes, 4GB RAM (2GB heap), 80GB disk
+# Security enabled with basic auth, HTTP TLS disabled for external access
+
+replicas: 3
+minimumMasterNodes: 2
+imageTag: "8.17.0"
+
+# Disable chart's cert generation and TLS env var injection
+createCert: false
+protocol: http
+
+# Configure security via elasticsearch.yml
+# Auth enabled, HTTP TLS disabled, transport TLS disabled
+# Note: ES 8.x allows no transport TLS only with explicit config
+esConfig:
+  elasticsearch.yml: |
+    xpack.security.enabled: true
+    xpack.security.http.ssl.enabled: false
+    xpack.security.transport.ssl.enabled: false
+
+# Bootstrap password for elastic user (only used on first startup).
+# Do NOT commit a real password here. Supply it at install time, e.g.:
+#   helm install ... -f deploy/elasticsearch-values.yaml \
+#     --set secret.password="$ES_BOOTSTRAP_PASSWORD"
+secret:
+  enabled: true
+  password: "CHANGE_ME"
+
+# JVM heap: 2GB (50% of 4GB RAM)
+esJavaOpts: "-Xmx2g -Xms2g"
+
+# Resource limits matching Aiven business-4
+resources:
+  requests:
+    cpu: "1000m"
+    memory: "4Gi"
+  limits:
+    cpu: "2000m"
+    memory: "4Gi"
+
+# 80GB persistent storage per node
+volumeClaimTemplate:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 80Gi
+
+# External LoadBalancer for access from outside the cluster
+service:
+  type: LoadBalancer
+
+# Security context for data directory permissions
+podSecurityContext:
+  fsGroup: 1000
