@@ -1,0 +1,42 @@
+package workload
+
+import (
+	"encoding/json"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestBuildBulkBody_AssignsSequentialIDs(t *testing.T) {
+	plan := &Plan{
+		WriteIndex: "pushevent",
+		SampleDocs: []map[string]interface{}{{"id": "34501230218", "actor_login": "octocat"}},
+	}
+	var nextID atomic.Int64
+
+	body := buildBulkBody(plan, 3, "sim-test", &nextID)
+	lines := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("got %d lines, want 6", len(lines))
+	}
+	for i := 0; i < 3; i++ {
+		var action map[string]map[string]string
+		if err := json.Unmarshal([]byte(lines[2*i]), &action); err != nil {
+			t.Fatalf("action %d: %v", i, err)
+		}
+		var doc map[string]interface{}
+		if err := json.Unmarshal([]byte(lines[2*i+1]), &doc); err != nil {
+			t.Fatalf("doc %d: %v", i, err)
+		}
+		want := docID("sim-test", int64(i+1))
+		if action["index"]["_id"] != want || doc["id"] != want {
+			t.Errorf("write %d: _id=%v id=%v, want both %s", i, action["index"]["_id"], doc["id"], want)
+		}
+		if action["index"]["_index"] != "pushevent" {
+			t.Errorf("write %d: _index=%v, want pushevent", i, action["index"]["_index"])
+		}
+	}
+	if plan.SampleDocs[0]["id"] != "34501230218" {
+		t.Errorf("sample doc was modified: id=%v", plan.SampleDocs[0]["id"])
+	}
+}

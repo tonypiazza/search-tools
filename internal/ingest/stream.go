@@ -293,7 +293,7 @@ func processURL(ctx context.Context, httpClient *http.Client, url string, cfg St
 			res.skipped++
 			continue
 		}
-		action := fmt.Sprintf(`{"index":{"_index":"%s"}}`, targetIndex)
+		action := cfg.Ingest.BulkAction(targetIndex, doc)
 		lines = append(lines, action, string(docJSON))
 		count++
 		res.docCount++

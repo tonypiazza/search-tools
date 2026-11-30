@@ -17,6 +17,8 @@ type IngestConfig struct {
 	IncludeTypes []string                    `json:"include_types"`
 	RouteField   string                      `json:"route_field"`
 	TimeField    string                      `json:"time_field"`
+	DocIDField   string                      `json:"doc_id_field,omitempty"`
+	ShardOverrides map[string]int            `json:"shard_overrides,omitempty"`
 	Template     *IndexTemplateConfig        `json:"template,omitempty"`
 	Mappings     map[string]TypeMapping      `json:"mappings"`
 }
@@ -205,6 +207,26 @@ func applyTransform(doc map[string]interface{}, t Transform) {
 	}
 }
 
+// BulkAction returns the bulk "index" action line for doc. When DocIDField is set and the
+// transformed doc has that field, it becomes _id, so re-ingesting overwrites instead of duplicating.
+func (c *IngestConfig) BulkAction(index string, doc map[string]interface{}) string {
+	meta := map[string]string{"_index": index}
+	if c.DocIDField != "" {
+		if v := getNestedField(doc, c.DocIDField); v != nil {
+			meta["_id"] = docIDString(v)
+		}
+	}
+	action, _ := json.Marshal(map[string]map[string]string{"index": meta})
+	return string(action)
+}
+
+func docIDString(v interface{}) string {
+	if f, ok := v.(float64); ok && f == float64(int64(f)) {
+		return fmt.Sprintf("%d", int64(f))
+	}
+	return fmt.Sprintf("%v", v)
+}
+
 // ShouldInclude returns true if the event type should be indexed.
 func (c *IngestConfig) ShouldInclude(eventType string) bool {
 	if len(c.IncludeTypes) == 0 {
@@ -235,18 +257,23 @@ func (c *IngestConfig) CreateTemplates(ctx context.Context, client *discover.Cli
 	}
 
 	for _, typeName := range c.IncludeTypes {
-		pattern := strings.ToLower(typeName) + "-*"
-		templateName := strings.ToLower(typeName) + "-template"
+		name := strings.ToLower(typeName)
+		templateName := name + "-template"
+		typeShards := shards
+		if n := c.ShardOverrides[typeName]; n > 0 {
+			typeShards = n
+		}
 
+		// Match both "{type}" and "{type}-<suffix>" index patterns.
 		body := fmt.Sprintf(`{
-			"index_patterns": ["%s"],
+			"index_patterns": ["%s", "%s-*"],
 			"template": {
 				"settings": {
 					"number_of_shards": %d,
 					"number_of_replicas": %d
 				}
 			}
-		}`, pattern, shards, replicas)
+		}`, name, name, typeShards, replicas)
 
 		_, err := client.Put(ctx, "/_index_template/"+templateName, strings.NewReader(body))
 		if err != nil {

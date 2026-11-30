@@ -1,9 +1,17 @@
 package ingest
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/aiven/cluster-assess/internal/discover"
 )
 
 func testConfig() *IngestConfig {
@@ -391,5 +399,98 @@ func TestGenerateURLs_EndBeforeStart(t *testing.T) {
 	_, err := generateURLs("https://x.com/{date}.gz", "2024-01-05", "2024-01-01")
 	if err == nil {
 		t.Fatal("expected error when end before start")
+	}
+}
+
+func TestBulkAction_UsesDocIDField(t *testing.T) {
+	cfg := testConfig()
+	cfg.DocIDField = "id"
+
+	got := cfg.BulkAction("pushevent", map[string]interface{}{"id": "34501230218"})
+	if want := `{"index":{"_id":"34501230218","_index":"pushevent"}}`; got != want {
+		t.Errorf("BulkAction = %s, want %s", got, want)
+	}
+
+	got = cfg.BulkAction("pushevent", map[string]interface{}{"id": float64(34501230218)})
+	if want := `{"index":{"_id":"34501230218","_index":"pushevent"}}`; got != want {
+		t.Errorf("numeric id: BulkAction = %s, want %s", got, want)
+	}
+}
+
+func TestBulkAction_WithoutDocIDField(t *testing.T) {
+	cfg := testConfig()
+
+	got := cfg.BulkAction("pushevent", map[string]interface{}{"id": "34501230218"})
+	if want := `{"index":{"_index":"pushevent"}}`; got != want {
+		t.Errorf("BulkAction = %s, want %s", got, want)
+	}
+
+	cfg.DocIDField = "id"
+	got = cfg.BulkAction("pushevent", map[string]interface{}{"created_at": "2024-01-01T00:00:00Z"})
+	if want := `{"index":{"_index":"pushevent"}}`; got != want {
+		t.Errorf("missing field: BulkAction = %s, want %s", got, want)
+	}
+}
+
+func TestLoadConfig_GithubArchiveSetsDocIDField(t *testing.T) {
+	cfg, err := LoadConfig(filepath.Join("..", "..", "configs", "github-archive.json"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.DocIDField != "id" {
+		t.Errorf("DocIDField = %q, want %q", cfg.DocIDField, "id")
+	}
+}
+
+func TestCreateTemplates_MatchesTypeIndexAndAppliesShardOverrides(t *testing.T) {
+	bodies := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies[r.URL.Path] = string(b)
+		w.Write([]byte(`{"acknowledged":true}`))
+	}))
+	defer srv.Close()
+	client, err := discover.NewClient(discover.ClientConfig{Host: srv.URL, Auth: discover.AuthNone, MaxRetries: 0})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	cfg := testConfig()
+	cfg.Template = &IndexTemplateConfig{Shards: 1, Replicas: 0}
+	cfg.ShardOverrides = map[string]int{"PushEvent": 5}
+	if err := cfg.CreateTemplates(context.Background(), client); err != nil {
+		t.Fatalf("CreateTemplates: %v", err)
+	}
+
+	var push struct {
+		IndexPatterns []string `json:"index_patterns"`
+		Template      struct {
+			Settings struct {
+				Shards   int `json:"number_of_shards"`
+				Replicas int `json:"number_of_replicas"`
+			} `json:"settings"`
+		} `json:"template"`
+	}
+	if err := json.Unmarshal([]byte(bodies["/_index_template/pushevent-template"]), &push); err != nil {
+		t.Fatalf("pushevent template body: %v", err)
+	}
+	if strings.Join(push.IndexPatterns, ",") != "pushevent,pushevent-*" {
+		t.Errorf("index_patterns = %v, want [pushevent pushevent-*]", push.IndexPatterns)
+	}
+	if push.Template.Settings.Shards != 5 || push.Template.Settings.Replicas != 0 {
+		t.Errorf("pushevent shards/replicas = %d/%d, want 5/0", push.Template.Settings.Shards, push.Template.Settings.Replicas)
+	}
+	if !strings.Contains(bodies["/_index_template/issuesevent-template"], `"number_of_shards": 1`) {
+		t.Errorf("issuesevent should keep the template default of 1 shard: %s", bodies["/_index_template/issuesevent-template"])
+	}
+}
+
+func TestLoadConfig_GithubArchiveSetsShardOverrides(t *testing.T) {
+	cfg, err := LoadConfig(filepath.Join("..", "..", "configs", "github-archive.json"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.ShardOverrides["PushEvent"] != 5 {
+		t.Errorf("ShardOverrides[PushEvent] = %d, want 5", cfg.ShardOverrides["PushEvent"])
 	}
 }

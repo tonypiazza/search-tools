@@ -38,6 +38,7 @@ func main() {
 	cmd.Flags().Int("workers", 4, "Number of concurrent workers")
 	cmd.Flags().Int("burst-multiplier", 0, "Burst rate multiplier (0 = no bursting, e.g., 3 = 3x baseline during bursts)")
 	cmd.Flags().Duration("duration", 0, "Run duration (0 = run until Ctrl+C)")
+	cmd.Flags().String("id-prefix", "", "Prefix for written doc IDs, <prefix>-<n> (default sim-<UTC start time>)")
 
 	if err := cmd.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -63,6 +64,10 @@ func runWorkload(cmd *cobra.Command, args []string) error {
 	workers, _ := cmd.Flags().GetInt("workers")
 	burstMultiplier, _ := cmd.Flags().GetInt("burst-multiplier")
 	duration, _ := cmd.Flags().GetDuration("duration")
+	idPrefix, _ := cmd.Flags().GetString("id-prefix")
+	if idPrefix == "" {
+		idPrefix = "sim-" + time.Now().UTC().Format("20060102T150405Z")
+	}
 
 	// Build client
 	cfg := discover.ClientConfig{
@@ -138,6 +143,7 @@ func runWorkload(cmd *cobra.Command, args []string) error {
 		ReadRate:        readRate,
 		Workers:         workers,
 		BurstMultiplier: burstMultiplier,
+		IDPrefix:        idPrefix,
 		Plan:            plan,
 	}
 
@@ -153,6 +159,7 @@ func runWorkload(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(os.Stderr, "═══════════════════════════════════════════════════════════\n")
 	fmt.Fprintf(os.Stderr, "  Duration:          %s\n", stats.Duration.Round(time.Second))
 	fmt.Fprintf(os.Stderr, "  Docs Indexed:      %d (%.0f docs/sec)\n", stats.DocsIndexed, stats.ActualWriteRate)
+	fmt.Fprintf(os.Stderr, "  Doc IDs:           %s-1 .. %s\n", idPrefix, stats.LastID)
 	fmt.Fprintf(os.Stderr, "  Queries Executed:  %d (%.0f queries/sec)\n", stats.QueriesExecuted, stats.ActualReadRate)
 	fmt.Fprintf(os.Stderr, "  Write Errors:      %d\n", stats.WriteErrors)
 	fmt.Fprintf(os.Stderr, "  Read Errors:       %d\n", stats.ReadErrors)

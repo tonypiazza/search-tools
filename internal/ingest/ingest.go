@@ -252,7 +252,7 @@ func processFile(ctx context.Context, path string, cfg Config, out chan<- bulkBa
 			continue
 		}
 
-		action := fmt.Sprintf(`{"index":{"_index":"%s"}}`, targetIndex)
+		action := cfg.Ingest.BulkAction(targetIndex, doc)
 		lines = append(lines, action, string(docJSON))
 		count++
 
