@@ -38,7 +38,12 @@ type PhaseMapping struct {
 
 // ILMConversionSummary summarizes how well ILM policies will convert to ISM.
 type ILMConversionSummary struct {
+	// TotalPolicies counts policies that need converting; built-in policies no user index
+	// uses are left out and counted in BuiltInExcluded instead.
 	TotalPolicies     int
+	BuiltInExcluded   int
+	// InUse counts converted policies attached to at least one index.
+	InUse             int
 	Supported         int
 	Partial           int
 	Manual            int
@@ -52,13 +57,18 @@ func AnalyzeILMConversion(policies []profile.ILMPolicy) *ILMConversionSummary {
 	var mapping ILMISMMapping
 	json.Unmarshal(ilmISMMappingJSON, &mapping)
 
-	summary := &ILMConversionSummary{
-		TotalPolicies: len(policies),
-	}
+	summary := &ILMConversionSummary{}
 
 	unsupportedSeen := make(map[string]bool)
 
 	for _, policy := range policies {
+		if policy.BuiltIn && policy.UsedByIndices == 0 {
+			summary.BuiltInExcluded++
+			continue
+		}
+		if policy.UsedByIndices > 0 {
+			summary.InUse++
+		}
 		policyStatus := "supported"
 
 		for _, phase := range policy.Phases {
@@ -88,6 +98,7 @@ func AnalyzeILMConversion(policies []profile.ILMPolicy) *ILMConversionSummary {
 			}
 		}
 
+		summary.TotalPolicies++
 		switch policyStatus {
 		case "supported":
 			summary.Supported++

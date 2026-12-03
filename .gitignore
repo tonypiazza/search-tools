@@ -22,6 +22,10 @@ go.work.sum
 # Environment secrets
 .env
 
+# Signing keys: only public keys are committed
+*.pem
+!internal/signing/keys/*.pub.pem
+
 # Editor-specific (Optional, can also be handled globally)
 .idea/
 .vscode/

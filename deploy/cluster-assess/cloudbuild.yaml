@@ -1,0 +1,19 @@
+# Builds and pushes cluster-assess. Needed because the Dockerfile is not at the repo root,
+# so 'gcloud builds submit --tag' cannot find it.
+#
+# Cloud Build rather than a local 'docker build': it produces linux/amd64, which the GKE
+# e2-standard-8 nodes need. A local build on an arm64 Mac would push an image that fails to
+# start in-cluster with an exec format error.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -f
+      - deploy/cluster-assess/Dockerfile
+      - -t
+      - us-central1-docker.pkg.dev/aiven-sa-demo/search-tools/cluster-assess:demo-20261002
+      - .
+images:
+  - us-central1-docker.pkg.dev/aiven-sa-demo/search-tools/cluster-assess:demo-20261002
+options:
+  logging: CLOUD_LOGGING_ONLY

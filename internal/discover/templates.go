@@ -3,6 +3,7 @@ package discover
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/aiven/cluster-assess/internal/profile"
 )
@@ -37,6 +38,7 @@ type ComponentTemplateResponse struct {
 // ILMPolicyResponse represents the _ilm/policy API response.
 type ILMPolicyResponse map[string]struct {
 	Policy struct {
+		Meta   map[string]interface{} `json:"_meta"`
 		Phases map[string]struct {
 			MinAge  string                 `json:"min_age"`
 			Actions map[string]interface{} `json:"actions"`
@@ -97,8 +99,9 @@ func CollectILMPolicies(ctx context.Context, client *Client) ([]profile.ILMPolic
 	var policies []profile.ILMPolicy
 	for name, raw := range resp {
 		p := profile.ILMPolicy{
-			Name:   name,
-			Phases: make(map[string]profile.ILMPhase),
+			Name:    name,
+			Phases:  make(map[string]profile.ILMPhase),
+			BuiltIn: isBuiltInILMPolicy(name, raw.Policy.Meta),
 		}
 		for phaseName, phase := range raw.Policy.Phases {
 			var actions []string
@@ -206,4 +209,34 @@ func CollectPlugins(ctx context.Context, client *Client) ([]string, error) {
 	}
 
 	return plugins, nil
+}
+
+// builtInILMPolicies are policies Elasticsearch and Kibana install in 7.x, which predates
+// the _meta.managed marker. Beats policies (metricbeat, filebeat, ...) are deliberately
+// absent: they are created by the user's Beats setup and carry the user's retention.
+var builtInILMPolicies = map[string]bool{
+	"ilm-history-ilm-policy":   true,
+	"slm-history-ilm-policy":   true,
+	"watch-history-ilm-policy": true,
+	"ml-size-based-ilm-policy": true,
+	"kibana-event-log-policy":  true,
+	"kibana-reporting":         true,
+	"logs":                     true,
+	"metrics":                  true,
+	"synthetics":               true,
+	"7-days-default":           true,
+	"30-days-default":          true,
+	"90-days-default":          true,
+	"180-days-default":         true,
+	"365-days-default":         true,
+}
+
+// isBuiltInILMPolicy reports whether a policy was installed by Elasticsearch or Kibana.
+// 8.x marks these with _meta.managed; dot-prefixed and @lifecycle names are reserved
+// for system use.
+func isBuiltInILMPolicy(name string, meta map[string]interface{}) bool {
+	if managed, _ := meta["managed"].(bool); managed {
+		return true
+	}
+	return strings.HasPrefix(name, ".") || strings.HasSuffix(name, "@lifecycle") || builtInILMPolicies[name]
 }

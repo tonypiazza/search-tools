@@ -876,3 +876,22 @@ func TestHasDataRole(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyzeILMConversion_ExcludesUnusedBuiltIns(t *testing.T) {
+	hot := map[string]profile.ILMPhase{"hot": {MinAge: "0ms", Actions: []string{"rollover"}}}
+	summary := AnalyzeILMConversion([]profile.ILMPolicy{
+		{Name: "ilm-history-ilm-policy", BuiltIn: true, Phases: hot},
+		{Name: "logs", BuiltIn: true, Phases: hot, UsedByIndices: 4},
+		{Name: "app-retention", Phases: hot, UsedByIndices: 2},
+		{Name: "old-retention", Phases: hot},
+	})
+	if summary.BuiltInExcluded != 1 {
+		t.Errorf("BuiltInExcluded = %d, want 1 (unused built-in only)", summary.BuiltInExcluded)
+	}
+	if summary.TotalPolicies != 3 || summary.Supported != 3 {
+		t.Errorf("TotalPolicies = %d, Supported = %d, want 3 and 3", summary.TotalPolicies, summary.Supported)
+	}
+	if summary.InUse != 2 {
+		t.Errorf("InUse = %d, want 2", summary.InUse)
+	}
+}

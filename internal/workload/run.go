@@ -20,7 +20,7 @@ type Config struct {
 	ReadRate        int  // Target queries/sec
 	Workers         int  // Concurrent workers
 	BurstMultiplier int  // Burst rate multiplier (0 = no bursting)
-	IDPrefix        string // Written docs get id and _id <IDPrefix>-<n>
+	IDPrefix        string // Written docs get id and _id <IDPrefix>-<n>; empty lets the cluster auto-generate _id
 	Plan            *Plan
 }
 
@@ -28,7 +28,7 @@ type Config struct {
 type Stats struct {
 	Duration         time.Duration
 	DocsIndexed      int64
-	LastID           string // Highest ID assigned to a written doc (assigned even if the write failed)
+	LastID           string // Highest ID assigned to a written doc (assigned even if the write failed); empty with auto IDs
 	QueriesExecuted  int64
 	WriteErrors      int64
 	ReadErrors       int64
@@ -133,7 +133,7 @@ func Run(ctx context.Context, client *discover.Client, config Config) (*Stats, e
 	return &Stats{
 		Duration:         duration,
 		DocsIndexed:      totalDocs,
-		LastID:           docID(config.IDPrefix, nextID.Load()),
+		LastID:           lastID(config.IDPrefix, nextID.Load()),
 		QueriesExecuted:  totalQueries,
 		WriteErrors:      writeErrors.Load(),
 		ReadErrors:       readErrors.Load(),
@@ -378,13 +378,19 @@ func buildQuery(field Field, sampleDocs []map[string]interface{}) map[string]int
 
 // buildBulkBody returns batchSize index actions for mutated sample docs. Each doc gets a new
 // id that is also its _id, so a replay of the same write overwrites rather than duplicates.
+// With an empty idPrefix the action omits _id and the cluster auto-generates it, matching
+// sources that index without explicit IDs (append-only, no per-doc version lookup).
 func buildBulkBody(plan *Plan, batchSize int, idPrefix string, nextID *atomic.Int64) string {
 	var lines []string
 	for i := 0; i < batchSize; i++ {
 		doc := mutateDoc(plan.SampleDocs[rand.Intn(len(plan.SampleDocs))])
-		id := docID(idPrefix, nextID.Add(1))
-		doc["id"] = id
-		action, _ := json.Marshal(map[string]map[string]string{"index": {"_index": plan.WriteIndex, "_id": id}})
+		meta := map[string]string{"_index": plan.WriteIndex}
+		if idPrefix != "" {
+			id := docID(idPrefix, nextID.Add(1))
+			doc["id"] = id
+			meta["_id"] = id
+		}
+		action, _ := json.Marshal(map[string]map[string]string{"index": meta})
 		docJSON, _ := json.Marshal(doc)
 		lines = append(lines, string(action), string(docJSON))
 	}
@@ -395,6 +401,13 @@ func docID(prefix string, n int64) string {
 	return fmt.Sprintf("%s-%d", prefix, n)
 }
 
+func lastID(prefix string, n int64) string {
+	if prefix == "" {
+		return ""
+	}
+	return docID(prefix, n)
+}
+
 func mutateDoc(original map[string]interface{}) map[string]interface{} {
 	doc := make(map[string]interface{})
 	for k, v := range original {
@@ -402,7 +415,7 @@ func mutateDoc(original map[string]interface{}) map[string]interface{} {
 	}
 	// Update timestamp to now
 	doc["created_at"] = time.Now().UTC().Format(time.RFC3339)
-	// The copied id belongs to the sample doc; buildBulkBody assigns a new one.
+	// The copied id belongs to the sample doc; buildBulkBody assigns a new one unless IDs are auto-generated.
 	delete(doc, "id")
 	return doc
 }

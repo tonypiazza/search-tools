@@ -86,8 +86,13 @@ func Anonymize(p *ClusterProfile) AnonymizationMap {
 		}
 	}
 
-	// ILM policies
+	// ILM policies. Built-in names identify Elastic, not the user, so they stay readable.
+	builtIn := make(map[string]bool)
 	for i := range p.ILMPolicies {
+		if p.ILMPolicies[i].BuiltIn {
+			builtIn[p.ILMPolicies[i].Name] = true
+			continue
+		}
 		originalName := p.ILMPolicies[i].Name
 		p.ILMPolicies[i].Name = keyedHash(key, originalName)
 		m.Policies[p.ILMPolicies[i].Name] = originalName
@@ -109,7 +114,7 @@ func Anonymize(p *ClusterProfile) AnonymizationMap {
 
 	// Index settings ILM policy references
 	for i := range p.Indices.Items {
-		if p.Indices.Items[i].Settings.ILMPolicy != "" {
+		if p.Indices.Items[i].Settings.ILMPolicy != "" && !builtIn[p.Indices.Items[i].Settings.ILMPolicy] {
 			p.Indices.Items[i].Settings.ILMPolicy = keyedHash(key, p.Indices.Items[i].Settings.ILMPolicy)
 		}
 	}

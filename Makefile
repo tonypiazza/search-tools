@@ -4,14 +4,19 @@
 
 BINDIR := bin
 BINS := cluster-assess cluster-recommend cluster-simulate cluster-ingest cluster-mock
+# Release signing key for cluster-assess profiles (PEM, PKCS#8 Ed25519). Kept outside the
+# repo. When absent, cluster-assess builds as a development binary with an ephemeral key.
+SIGNING_KEY ?= $(HOME)/.config/search-tools/signing/v1-2026.pem
+ASSESS_LDFLAGS := $(if $(wildcard $(SIGNING_KEY)),-X github.com/aiven/cluster-assess/internal/signing.privateKeyPEM=$(shell base64 < $(SIGNING_KEY) | tr -d '\n'))
 JQ_EXTRACT := if (.profile | type) == "string" then (.profile | fromjson) else .profile end
 
 build:
 	@for bin in $(BINS); do \
 		echo "Building $$bin..."; \
-		go build -o $(BINDIR)/$$bin ./cmd/$$bin/; \
+		if [ $$bin = cluster-assess ]; then ldflags="$(ASSESS_LDFLAGS)"; else ldflags=; fi; \
+		go build -ldflags="$$ldflags" -o $(BINDIR)/$$bin ./cmd/$$bin/; \
 	done
-	@echo "Done."
+	@$(if $(ASSESS_LDFLAGS),echo "Done (cluster-assess signs with the release key).",echo "Done (no signing key at $(SIGNING_KEY); cluster-assess is a development build).")
 
 test: unit-test e2e-test
 

@@ -5,7 +5,9 @@
 package signing
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -35,10 +37,47 @@ var (
 	KeyID    = "v1-2026"
 )
 
-// privateKey is the Ed25519 private key embedded at build time.
-// In production, this is injected via go:embed or ldflags from a secure build system.
-// This placeholder is replaced during the release build process.
+// DevKeyID labels profiles signed with an ephemeral key by a build that had no
+// release signing key. Their signatures cannot be verified by anyone.
+const DevKeyID = "dev"
+
+// privateKeyPEM is the base64-encoded PEM of the release signing key, injected at
+// build time with -ldflags "-X .../internal/signing.privateKeyPEM=...". See the
+// Makefile. Empty in development builds.
+var privateKeyPEM string
+
+// privateKey is the Ed25519 private key used by Sign.
 var privateKey ed25519.PrivateKey
+
+// LoadSigningKey initializes the signing key from the build-time privateKeyPEM.
+// Builds without one sign with an ephemeral key under DevKeyID, so their profiles
+// are recognizable as unverifiable rather than failing as an unknown key.
+// Returns true when the ephemeral fallback was used.
+func LoadSigningKey() (ephemeral bool, err error) {
+	if privateKeyPEM == "" {
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return false, err
+		}
+		privateKey = priv
+		KeyID = DevKeyID
+		return true, nil
+	}
+	data, err := base64.StdEncoding.DecodeString(privateKeyPEM)
+	if err != nil {
+		return false, fmt.Errorf("decoding embedded signing key: %w", err)
+	}
+	priv, err := ParsePrivateKeyPEM(data)
+	if err != nil {
+		return false, fmt.Errorf("parsing embedded signing key: %w", err)
+	}
+	pub := GetPublicKey(KeyID)
+	if pub == nil || !pub.Equal(priv.Public()) {
+		return false, fmt.Errorf("embedded signing key does not match public key %q", KeyID)
+	}
+	privateKey = priv
+	return false, nil
+}
 
 // SetPrivateKey sets the signing key. Called during initialization from an
 // embedded resource that is populated at build time.
@@ -75,7 +114,14 @@ func Verify(signed *SignedProfile, publicKey ed25519.PublicKey) error {
 		return fmt.Errorf("invalid signature encoding: %w", err)
 	}
 
-	if !ed25519.Verify(publicKey, signed.Profile, sigBytes) {
+	// Sign covers the compact encoding, but profiles are written indented, which
+	// re-indents the embedded profile. Compacting restores the signed bytes.
+	var profileJSON bytes.Buffer
+	if err := json.Compact(&profileJSON, signed.Profile); err != nil {
+		return fmt.Errorf("invalid profile JSON: %w", err)
+	}
+
+	if !ed25519.Verify(publicKey, profileJSON.Bytes(), sigBytes) {
 		return fmt.Errorf("signature verification failed")
 	}
 

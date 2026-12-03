@@ -205,6 +205,11 @@ type ComponentTemplate struct {
 type ILMPolicy struct {
 	Name           string              `json:"name"`
 	Phases         map[string]ILMPhase `json:"phases"`
+	// BuiltIn marks policies installed by Elasticsearch or Kibana rather than the user.
+	// Built-in names are not anonymized.
+	BuiltIn        bool                `json:"built_in,omitempty"`
+	// UsedByIndices counts collected indices whose index.lifecycle.name is this policy.
+	// System indices are not collected, so they are never counted.
 	UsedByIndices  int                 `json:"used_by_indices"`
 }
 
@@ -491,4 +496,20 @@ type MLSummary struct {
 	DataFrameJobCount    int   `json:"data_frame_job_count"`
 	ConnectorCount       int   `json:"connector_count"`
 	TotalModelSizeBytes  int64 `json:"total_model_size_bytes"`
+}
+
+// CountILMPolicyUsage sets each ILM policy's UsedByIndices from the index.lifecycle.name
+// of the collected indices. Anonymization hashes policy names and index references
+// alike, so this gives the same counts before or after it, and older profiles that
+// never stored the counts can be recounted.
+func CountILMPolicyUsage(p *ClusterProfile) {
+	counts := make(map[string]int)
+	for _, idx := range p.Indices.Items {
+		if idx.Settings.ILMPolicy != "" {
+			counts[idx.Settings.ILMPolicy]++
+		}
+	}
+	for i := range p.ILMPolicies {
+		p.ILMPolicies[i].UsedByIndices = counts[p.ILMPolicies[i].Name]
+	}
 }

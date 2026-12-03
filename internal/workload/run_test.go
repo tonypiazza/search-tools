@@ -40,3 +40,39 @@ func TestBuildBulkBody_AssignsSequentialIDs(t *testing.T) {
 		t.Errorf("sample doc was modified: id=%v", plan.SampleDocs[0]["id"])
 	}
 }
+
+func TestBuildBulkBody_AutoIDsOmitsID(t *testing.T) {
+	plan := &Plan{
+		WriteIndex: "pushevent",
+		SampleDocs: []map[string]interface{}{{"id": "34501230218", "actor_login": "octocat"}},
+	}
+	var nextID atomic.Int64
+
+	body := buildBulkBody(plan, 2, "", &nextID)
+	lines := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("got %d lines, want 4", len(lines))
+	}
+	for i := 0; i < 2; i++ {
+		var action map[string]map[string]string
+		if err := json.Unmarshal([]byte(lines[2*i]), &action); err != nil {
+			t.Fatalf("action %d: %v", i, err)
+		}
+		var doc map[string]interface{}
+		if err := json.Unmarshal([]byte(lines[2*i+1]), &doc); err != nil {
+			t.Fatalf("doc %d: %v", i, err)
+		}
+		if _, ok := action["index"]["_id"]; ok {
+			t.Errorf("write %d: action has _id %v, want none", i, action["index"]["_id"])
+		}
+		if _, ok := doc["id"]; ok {
+			t.Errorf("write %d: doc has id %v, want none", i, doc["id"])
+		}
+	}
+	if nextID.Load() != 0 {
+		t.Errorf("nextID = %d, want 0", nextID.Load())
+	}
+	if got := lastID("", nextID.Load()); got != "" {
+		t.Errorf("lastID = %q, want empty", got)
+	}
+}

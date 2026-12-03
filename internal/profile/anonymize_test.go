@@ -165,3 +165,49 @@ func TestAnonymize(t *testing.T) {
 		t.Error("different runs should produce different anonymized names (random salt)")
 	}
 }
+
+func TestAnonymize_KeepsBuiltInILMPolicyNames(t *testing.T) {
+	p := &ClusterProfile{
+		ILMPolicies: []ILMPolicy{{Name: "logs", BuiltIn: true}, {Name: "app-retention"}},
+		Indices: Indices{Items: []Index{
+			{Name: "logs-app-default", Settings: IndexSettings{ILMPolicy: "logs"}},
+			{Name: "app-2026.11", Settings: IndexSettings{ILMPolicy: "app-retention"}},
+		}},
+	}
+	Anonymize(p)
+
+	if p.ILMPolicies[0].Name != "logs" || p.Indices.Items[0].Settings.ILMPolicy != "logs" {
+		t.Errorf("built-in policy name should stay readable, got %q / %q", p.ILMPolicies[0].Name, p.Indices.Items[0].Settings.ILMPolicy)
+	}
+	if p.ILMPolicies[1].Name == "app-retention" {
+		t.Error("custom policy name should be anonymized")
+	}
+	if p.ILMPolicies[1].Name != p.Indices.Items[1].Settings.ILMPolicy {
+		t.Error("custom policy and index reference should hash identically")
+	}
+}
+
+func TestCountILMPolicyUsage_SameBeforeAndAfterAnonymize(t *testing.T) {
+	p := &ClusterProfile{
+		ILMPolicies: []ILMPolicy{{Name: "logs", BuiltIn: true}, {Name: "app-retention"}, {Name: "unused"}},
+		Indices: Indices{Items: []Index{
+			{Name: "a", Settings: IndexSettings{ILMPolicy: "app-retention"}},
+			{Name: "b", Settings: IndexSettings{ILMPolicy: "app-retention"}},
+			{Name: "c", Settings: IndexSettings{ILMPolicy: "logs"}},
+			{Name: "d"},
+		}},
+	}
+	CountILMPolicyUsage(p)
+	before := []int{p.ILMPolicies[0].UsedByIndices, p.ILMPolicies[1].UsedByIndices, p.ILMPolicies[2].UsedByIndices}
+	if before[0] != 1 || before[1] != 2 || before[2] != 0 {
+		t.Fatalf("unexpected counts %v", before)
+	}
+
+	Anonymize(p)
+	CountILMPolicyUsage(p)
+	for i, want := range before {
+		if got := p.ILMPolicies[i].UsedByIndices; got != want {
+			t.Errorf("policy %d: count after anonymize = %d, want %d", i, got, want)
+		}
+	}
+}

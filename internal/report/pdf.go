@@ -296,6 +296,13 @@ func addILMConversionSection(pdf *gofpdf.Fpdf, rec *recommend.Recommendation) {
 	if rec.ILMConversion == nil {
 		return
 	}
+	if rec.ILMConversion.TotalPolicies == 0 {
+		addMigrationNote(pdf, 0, recommend.Incompatibility{
+			Category: "lifecycle",
+			Detail:   fmt.Sprintf("All %d ILM policies are Elastic built-ins not used by any user index; no conversion to ISM needed.", rec.ILMConversion.BuiltInExcluded),
+		})
+		return
+	}
 
 	marginL, _, _, _ := pdf.GetMargins()
 	contentIndent := marginL + 7
@@ -337,6 +344,17 @@ func addILMConversionSection(pdf *gofpdf.Fpdf, rec *recommend.Recommendation) {
 		pdf.CellFormat(colWidths[i], 7, fmt.Sprintf("%d", v), "1", 0, "C", false, 0, "")
 	}
 	pdf.Ln(-1)
+
+	// Usage and built-in exclusions
+	pdf.Ln(2)
+	pdf.SetX(contentIndent)
+	pdf.SetFont("DejaVu", "", 8)
+	pdf.SetTextColor(80, 80, 80)
+	note := fmt.Sprintf("%d of %d policies are attached to indices.", rec.ILMConversion.InUse, rec.ILMConversion.TotalPolicies)
+	if rec.ILMConversion.BuiltInExcluded > 0 {
+		note += fmt.Sprintf(" %d Elastic built-in policies not used by any user index are excluded.", rec.ILMConversion.BuiltInExcluded)
+	}
+	pdf.CellFormat(0, 5, note, "", 1, "L", false, 0, "")
 
 	// Link indented
 	pdf.Ln(3)

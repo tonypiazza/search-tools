@@ -859,25 +859,36 @@ func detectIncompatibilities(p *profile.ClusterProfile) []Incompatibility {
 	// ILM → ISM conversion analysis (ES source only)
 	if len(p.ILMPolicies) > 0 {
 		summary := AnalyzeILMConversion(p.ILMPolicies)
-		parts := []string{}
-		if summary.Supported > 0 {
-			parts = append(parts, fmt.Sprintf("%d convert cleanly", summary.Supported))
+		if summary.TotalPolicies == 0 {
+			result = append(result, Incompatibility{
+				Category: "lifecycle",
+				Detail:   fmt.Sprintf("All %d ILM policies are Elastic built-ins not used by any user index; no conversion to ISM needed", summary.BuiltInExcluded),
+				Severity: "info",
+			})
+		} else {
+			parts := []string{}
+			if summary.Supported > 0 {
+				parts = append(parts, fmt.Sprintf("%d convert cleanly", summary.Supported))
+			}
+			if summary.Partial > 0 {
+				parts = append(parts, fmt.Sprintf("%d require review", summary.Partial))
+			}
+			if summary.Manual > 0 {
+				parts = append(parts, fmt.Sprintf("%d need manual steps", summary.Manual))
+			}
+			if summary.Unsupported > 0 {
+				parts = append(parts, fmt.Sprintf("%d contain unsupported actions", summary.Unsupported))
+			}
+			detail := fmt.Sprintf("%d ILM policies require conversion to ISM (%s)", summary.TotalPolicies, strings.Join(parts, ", "))
+			if summary.BuiltInExcluded > 0 {
+				detail += fmt.Sprintf("; %d Elastic built-in policies not used by any user index need no conversion", summary.BuiltInExcluded)
+			}
+			result = append(result, Incompatibility{
+				Category: "lifecycle",
+				Detail:   detail,
+				Severity: "warning",
+			})
 		}
-		if summary.Partial > 0 {
-			parts = append(parts, fmt.Sprintf("%d require review", summary.Partial))
-		}
-		if summary.Manual > 0 {
-			parts = append(parts, fmt.Sprintf("%d need manual steps", summary.Manual))
-		}
-		if summary.Unsupported > 0 {
-			parts = append(parts, fmt.Sprintf("%d contain unsupported actions", summary.Unsupported))
-		}
-		detail := fmt.Sprintf("%d ILM policies require conversion to ISM (%s)", summary.TotalPolicies, strings.Join(parts, ", "))
-		result = append(result, Incompatibility{
-			Category: "lifecycle",
-			Detail:   detail,
-			Severity: "warning",
-		})
 	}
 
 	// ISM → ISM migration (OS source — simpler, just verify compatibility)

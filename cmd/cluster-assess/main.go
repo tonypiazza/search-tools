@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -19,10 +17,16 @@ import (
 )
 
 func init() {
-	// In production, the signing key is embedded at build time.
-	// For development, generate an ephemeral key pair.
-	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	signing.SetPrivateKey(priv)
+	// The release signing key is embedded at build time (see Makefile). Without it,
+	// profiles are signed with an ephemeral key and cannot be verified.
+	ephemeral, err := signing.LoadSigningKey()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if ephemeral {
+		fmt.Fprintf(os.Stderr, "Warning: development build, no signing key embedded; profile signature will not be verifiable\n")
+	}
 }
 
 const toolVersion = "0.1.0"
@@ -332,6 +336,7 @@ func runAssess(cmd *cobra.Command, args []string) error {
 
 	// 13. Anonymize profile and write mapping file
 	fmt.Fprintf(os.Stderr, "Anonymizing profile...\n")
+	profile.CountILMPolicyUsage(&clusterProfile)
 	anonMap := profile.Anonymize(&clusterProfile)
 	mapJSON, _ := json.MarshalIndent(anonMap, "", "  ")
 	mapPath := "profile_idx_map.json"

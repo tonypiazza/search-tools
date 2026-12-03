@@ -127,6 +127,8 @@ Bursting: `--burst-multiplier N` randomly spikes traffic to Nx the baseline rate
 
 Introspects the cluster to build queries matching actual field types and index structures. Runs until Ctrl+C or `--duration`.
 
+Document IDs: each write gets `id` = `_id` = `<prefix>-<n>` (`--id-prefix`, default `sim-<UTC start>`), so replayed writes overwrite instead of duplicating. If the source system lets the cluster assign IDs, use `--auto-ids` to omit `_id` and reproduce its append-only indexing path.
+
 ## cluster-assess
 
 Continuously observes cluster workload metrics and produces a signed profile.
@@ -150,6 +152,10 @@ Additional flags:
 - `--burst-factor <n>` — override the observed burst factor (must be > 1.0; default 1.5 when no monitoring data)
 
 The profile is anonymized by default using a random salt. A mapping file is written locally for looking up original index names when needed (`profile_idx_map.json` in the current directory, or `<output>_idx_map.json` when using `--output`). Retain this file — it is the only way to reverse anonymized names. It should not be shared externally.
+
+### Profile Signing
+
+Profiles are signed with an Ed25519 key so `cluster-recommend` can detect tampering. `make build` embeds the private key from `SIGNING_KEY` (default `~/.config/search-tools/signing/v1-2026.pem`, never committed); the public key is in `internal/signing/keys/`. A build without the private key signs with an ephemeral key under key ID `dev`, and `cluster-recommend` rejects those profiles unless run with `--skip-verify`.
 
 Detects cloud environment via [ipinfo.io](https://ipinfo.io) IP lookup (GCP, AWS, Azure) when node IPs are public or connection IP is identifiable.
 

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,10 +14,6 @@ import (
 	"github.com/aiven/cluster-assess/internal/signing"
 	"github.com/spf13/cobra"
 )
-
-// publicKeys is the registry of known signing public keys.
-// In production, these are embedded at build time.
-var publicKeys = map[string]ed25519.PublicKey{}
 
 func main() {
 	cmd := &cobra.Command{
@@ -37,8 +32,7 @@ func main() {
 	cmd.Flags().Bool("json", false, "Output as JSON (default is human-readable)")
 	cmd.Flags().String("pdf", "", "Output PDF report to file path")
 	cmd.Flags().String("page-size", "A4", "PDF page size (A4 or letter)")
-	cmd.Flags().Bool("skip-verify", false, "")
-	cmd.Flags().MarkHidden("skip-verify")
+	cmd.Flags().Bool("skip-verify", false, "Skip profile signature verification (for profiles from development builds)")
 	cmd.MarkFlagRequired("profile")
 	cmd.MarkFlagRequired("cloud")
 	cmd.MarkFlagRequired("project")
@@ -99,14 +93,17 @@ func runRecommend(cmd *cobra.Command, args []string) error {
 
 	// 2. Verify signature
 	if !skipVerify {
-		pubKey, ok := publicKeys[signed.Integrity.KeyID]
-		if !ok {
+		if signed.Integrity.KeyID == signing.DevKeyID {
+			return fmt.Errorf("profile was produced by a development build of cluster-assess and its signature cannot be verified; use --skip-verify")
+		}
+		pubKey := signing.GetPublicKey(signed.Integrity.KeyID)
+		if pubKey == nil {
 			fmt.Fprintf(os.Stderr, "Warning: unknown key_id %q — cannot verify signature\n", signed.Integrity.KeyID)
 			fmt.Fprintf(os.Stderr, "  Use --skip-verify to proceed without verification\n")
 			return fmt.Errorf("unknown signing key; use --skip-verify for development profiles")
 		}
 		if err := signing.VerifyWithTimestamp(&signed, pubKey, 30*24*time.Hour); err != nil {
-			return fmt.Errorf("signature verification failed: %w", err)
+			return fmt.Errorf("%w (the profile was modified after signing, or was produced by a cluster-assess build without an embedded signing key, which older builds labelled %q; use --skip-verify for those)", err, signing.KeyID)
 		}
 		fmt.Fprintf(os.Stderr, "Signature verified (signed at %s)\n", signed.Integrity.SignedAt)
 	} else {
@@ -118,6 +115,7 @@ func runRecommend(cmd *cobra.Command, args []string) error {
 	if err := json.Unmarshal(signed.Profile, &clusterProfile); err != nil {
 		return fmt.Errorf("parsing profile payload: %w", err)
 	}
+	profile.CountILMPolicyUsage(&clusterProfile)
 
 	fmt.Fprintf(os.Stderr, "Profile: %s v%s (%d nodes, %d indices)\n",
 		clusterProfile.Source.ClusterName,
