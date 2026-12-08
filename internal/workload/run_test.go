@@ -37,23 +37,24 @@ func TestRunWriter_FinishesInFlightBatchWhenRunEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := &Plan{WriteIndex: "pushevent", SampleDocs: []map[string]interface{}{{"id": "1"}}}
-	var nextID, docs, errs, latency atomic.Int64
+	var nextID atomic.Int64
+	w := newWorkers(client, Config{Plan: plan, IDPrefix: "sim-test"}, &nextID)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		runWriter(ctx, client, plan, 5000, 0, "sim-test", &nextID, &docs, &errs, &latency)
+		w.runWriter(ctx, 5000, 0)
 		close(done)
 	}()
 	<-sent
 	cancel()
 	<-done
 
-	if errs.Load() != 0 {
-		t.Errorf("write errors = %d, want 0", errs.Load())
+	if w.writeErrors.Load() != 0 {
+		t.Errorf("write errors = %d, want 0", w.writeErrors.Load())
 	}
-	if docs.Load() != acknowledged.Load() || docs.Load() == 0 {
-		t.Errorf("docs counted = %d, server acknowledged %d", docs.Load(), acknowledged.Load())
+	if w.docsIndexed.Load() != acknowledged.Load() || w.docsIndexed.Load() == 0 {
+		t.Errorf("docs counted = %d, server acknowledged %d", w.docsIndexed.Load(), acknowledged.Load())
 	}
 }
 

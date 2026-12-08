@@ -3,8 +3,10 @@ package discover
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -186,5 +188,68 @@ func TestClient_ContextCancellation(t *testing.T) {
 	_, err := c.Get(ctx, "/slow")
 	if err == nil {
 		t.Fatal("expected error from cancelled context")
+	}
+}
+
+func TestClient_RetryResendsBody(t *testing.T) {
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		if len(bodies) == 1 {
+			w.WriteHeader(503)
+			return
+		}
+		w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	c, _ := NewClient(ClientConfig{Host: srv.URL, MaxRetries: 1, RetryDelay: time.Millisecond})
+	if _, err := c.Post(context.Background(), "/", strings.NewReader(`{"q":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 2 || bodies[0] != `{"q":1}` || bodies[1] != `{"q":1}` {
+		t.Errorf("bodies sent = %q, want the body twice", bodies)
+	}
+}
+
+func TestClient_SendReturnsStatusWithoutRetry(t *testing.T) {
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if r.Header.Get("Content-Encoding") != "gzip" || r.Header.Get("Accept") != "application/json" {
+			t.Errorf("headers = %v, want Content-Encoding override and Accept default", r.Header)
+		}
+		w.WriteHeader(503)
+		w.Write([]byte(`busy`))
+	}))
+	defer srv.Close()
+
+	c, _ := NewClient(ClientConfig{Host: srv.URL, MaxRetries: 3, RetryDelay: time.Millisecond})
+	resp, err := c.Send(context.Background(), Request{
+		Method: http.MethodPost, Path: "/_bulk", Body: []byte("x"),
+		Header: http.Header{"Content-Encoding": {"gzip"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != 503 || string(resp.Body) != "busy" || attempts != 1 {
+		t.Errorf("status=%d body=%q attempts=%d, want 503 busy 1", resp.Status, resp.Body, attempts)
+	}
+}
+
+func TestClient_Delete(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.URL.Path != "/idx/_doc/a1" {
+			t.Errorf("got %s %s", r.Method, r.URL.Path)
+		}
+		w.Write([]byte(`{"result":"deleted"}`))
+	}))
+	defer srv.Close()
+
+	c, _ := NewClient(ClientConfig{Host: srv.URL})
+	body, err := c.Delete(context.Background(), "/idx/_doc/a1")
+	if err != nil || string(body) != `{"result":"deleted"}` {
+		t.Errorf("body=%q err=%v", body, err)
 	}
 }

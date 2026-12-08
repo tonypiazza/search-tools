@@ -1,11 +1,11 @@
 package workload
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,12 +16,22 @@ import (
 
 // Config controls workload generation.
 type Config struct {
-	WriteRate       int  // Target docs/sec
-	ReadRate        int  // Target queries/sec
-	Workers         int  // Concurrent workers
-	BurstMultiplier int  // Burst rate multiplier (0 = no bursting)
+	WriteRate       int    // Target docs/sec
+	ReadRate        int    // Target queries/sec
+	Workers         int    // Concurrent workers
+	BurstMultiplier int    // Burst rate multiplier (0 = no bursting)
 	IDPrefix        string // Written docs get id and _id <IDPrefix>-<n>; empty lets the cluster auto-generate _id
 	Plan            *Plan
+
+	// Source-generated-ID scenarios. All zero gives the plain bulk workload.
+	SingleWriteRatio float64       // Fraction of docs written with single POST /<index>/_doc requests, without an ID
+	BeatsBulkRatio   float64       // Fraction of bulk requests sent like Beats: create lines without _id, filter_path hiding _id
+	MixedBulkRatio   float64       // Fraction of bulk requests mixing index/create with and without _id, plus update/delete lines
+	MixedIDPrefix    string        // Prefix for the _id of mixed-bulk lines that set one
+	UpdateRatio      float64       // Fraction of source-generated _ids that get an update
+	DeleteRatio      float64       // Fraction of source-generated _ids that get a delete
+	FollowupDelay    time.Duration // Minimum time between a write and its update or delete
+	GroundTruth      *GroundTruth  // Log of every request sent; nil for none
 }
 
 // Stats holds workload execution statistics.
@@ -36,6 +46,37 @@ type Stats struct {
 	ActualReadRate   float64
 	AvgWriteLatency  time.Duration
 	AvgReadLatency   time.Duration
+	SingleWrites     int64 // Single write requests that got a response below 400
+	Updates          int64 // Updates applied, by request or bulk line
+	Deletes          int64 // Deletes applied, by request or bulk line
+	FollowupErrors   int64
+	FollowupsPending int64 // Scheduled updates and deletes not sent when the run ended
+}
+
+// workers holds what the writer, reader and follow-up goroutines share.
+type workers struct {
+	client    *discover.Client
+	plan      *Plan
+	cfg       Config
+	gt        *GroundTruth
+	followups *followupQueue
+	nextID    *atomic.Int64
+
+	docsIndexed, queriesExecuted, writeErrors, readErrors atomic.Int64
+	writeLatencySum, readLatencySum                       atomic.Int64 // nanoseconds
+	singles, updates, deletes, followupErrors             atomic.Int64
+	docSeq                                                atomic.Int64
+}
+
+func newWorkers(client *discover.Client, config Config, nextID *atomic.Int64) *workers {
+	return &workers{
+		client:    client,
+		plan:      config.Plan,
+		cfg:       config,
+		gt:        config.GroundTruth,
+		followups: newFollowupQueue(config.UpdateRatio, config.DeleteRatio, config.FollowupDelay),
+		nextID:    nextID,
+	}
 }
 
 // Run executes the workload until the context is cancelled or duration expires.
@@ -44,15 +85,8 @@ func Run(ctx context.Context, client *discover.Client, config Config) (*Stats, e
 		config.Workers = 1
 	}
 
-	var (
-		docsIndexed     atomic.Int64
-		queriesExecuted atomic.Int64
-		writeErrors     atomic.Int64
-		readErrors      atomic.Int64
-		writeLatencySum atomic.Int64 // nanoseconds
-		readLatencySum  atomic.Int64
-		nextID          atomic.Int64
-	)
+	var nextID atomic.Int64
+	w := newWorkers(client, config, &nextID)
 
 	start := time.Now()
 	var wg sync.WaitGroup
@@ -82,8 +116,19 @@ func Run(ctx context.Context, client *discover.Client, config Config) (*Stats, e
 		wg.Add(1)
 		go func(workerID int) {
 			defer wg.Done()
-			runWriter(ctx, client, config.Plan, writeRatePerWorker, config.BurstMultiplier, config.IDPrefix, &nextID, &docsIndexed, &writeErrors, &writeLatencySum)
+			w.runWriter(ctx, writeRatePerWorker, config.BurstMultiplier)
 		}(i)
+	}
+
+	// Follow-up workers, one per writer
+	if w.followups != nil {
+		for i := 0; i < writeWorkers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				w.runFollowups(ctx)
+			}()
+		}
 	}
 
 	// Start read workers
@@ -91,7 +136,7 @@ func Run(ctx context.Context, client *discover.Client, config Config) (*Stats, e
 		wg.Add(1)
 		go func(workerID int) {
 			defer wg.Done()
-			runReader(ctx, client, config.Plan, readRatePerWorker, config.BurstMultiplier, &queriesExecuted, &readErrors, &readLatencySum)
+			w.runReader(ctx, readRatePerWorker, config.BurstMultiplier)
 		}(i)
 	}
 
@@ -109,9 +154,9 @@ func Run(ctx context.Context, client *discover.Client, config Config) (*Stats, e
 				elapsed := time.Since(start).Seconds()
 				fmt.Printf("\r  [%5.0fs] indexed: %d (%.0f/s) | queries: %d (%.0f/s) | errors: w=%d r=%d",
 					elapsed,
-					docsIndexed.Load(), float64(docsIndexed.Load())/elapsed,
-					queriesExecuted.Load(), float64(queriesExecuted.Load())/elapsed,
-					writeErrors.Load(), readErrors.Load())
+					w.docsIndexed.Load(), float64(w.docsIndexed.Load())/elapsed,
+					w.queriesExecuted.Load(), float64(w.queriesExecuted.Load())/elapsed,
+					w.writeErrors.Load(), w.readErrors.Load())
 			}
 		}
 	}()
@@ -119,15 +164,15 @@ func Run(ctx context.Context, client *discover.Client, config Config) (*Stats, e
 	wg.Wait()
 
 	duration := time.Since(start)
-	totalDocs := docsIndexed.Load()
-	totalQueries := queriesExecuted.Load()
+	totalDocs := w.docsIndexed.Load()
+	totalQueries := w.queriesExecuted.Load()
 
 	var avgWriteLat, avgReadLat time.Duration
 	if totalDocs > 0 {
-		avgWriteLat = time.Duration(writeLatencySum.Load() / totalDocs)
+		avgWriteLat = time.Duration(w.writeLatencySum.Load() / totalDocs)
 	}
 	if totalQueries > 0 {
-		avgReadLat = time.Duration(readLatencySum.Load() / totalQueries)
+		avgReadLat = time.Duration(w.readLatencySum.Load() / totalQueries)
 	}
 
 	return &Stats{
@@ -135,16 +180,21 @@ func Run(ctx context.Context, client *discover.Client, config Config) (*Stats, e
 		DocsIndexed:      totalDocs,
 		LastID:           lastID(config.IDPrefix, nextID.Load()),
 		QueriesExecuted:  totalQueries,
-		WriteErrors:      writeErrors.Load(),
-		ReadErrors:       readErrors.Load(),
+		WriteErrors:      w.writeErrors.Load(),
+		ReadErrors:       w.readErrors.Load(),
 		ActualWriteRate:  float64(totalDocs) / duration.Seconds(),
 		ActualReadRate:   float64(totalQueries) / duration.Seconds(),
 		AvgWriteLatency:  avgWriteLat,
 		AvgReadLatency:   avgReadLat,
+		SingleWrites:     w.singles.Load(),
+		Updates:          w.updates.Load(),
+		Deletes:          w.deletes.Load(),
+		FollowupErrors:   w.followupErrors.Load(),
+		FollowupsPending: int64(w.followups.pending()),
 	}, nil
 }
 
-func runWriter(ctx context.Context, client *discover.Client, plan *Plan, targetRate int, burstMultiplier int, idPrefix string, nextID *atomic.Int64, docs *atomic.Int64, errors *atomic.Int64, latencySum *atomic.Int64) {
+func (w *workers) runWriter(ctx context.Context, targetRate int, burstMultiplier int) {
 	if targetRate <= 0 {
 		return
 	}
@@ -192,19 +242,17 @@ func runWriter(ctx context.Context, client *discover.Client, plan *Plan, targetR
 
 			start := time.Now()
 			// Finish a batch already sent when the run ends: aborting it loses its count while the cluster may still apply it.
-			n, err := indexBatch(context.WithoutCancel(ctx), client, plan, batchSize, idPrefix, nextID)
+			n, errs := w.writeTick(context.WithoutCancel(ctx), batchSize)
 			latency := time.Since(start)
 
-			docs.Add(int64(n))
-			latencySum.Add(int64(latency) * int64(n) / int64(max(n, 1)))
-			if err != nil {
-				errors.Add(1)
-			}
+			w.docsIndexed.Add(int64(n))
+			w.writeLatencySum.Add(int64(latency) * int64(n) / int64(max(n, 1)))
+			w.writeErrors.Add(int64(errs))
 		}
 	}
 }
 
-func runReader(ctx context.Context, client *discover.Client, plan *Plan, targetRate int, burstMultiplier int, queries *atomic.Int64, errors *atomic.Int64, latencySum *atomic.Int64) {
+func (w *workers) runReader(ctx context.Context, targetRate int, burstMultiplier int) {
 	if targetRate <= 0 {
 		return
 	}
@@ -243,49 +291,52 @@ func runReader(ctx context.Context, client *discover.Client, plan *Plan, targetR
 			}
 
 			start := time.Now()
-			err := executeQuery(ctx, client, plan)
+			err := w.executeQuery(ctx)
 			latency := time.Since(start)
 
-			queries.Add(1)
-			latencySum.Add(int64(latency))
+			w.queriesExecuted.Add(1)
+			w.readLatencySum.Add(int64(latency))
 			if err != nil {
-				errors.Add(1)
+				w.readErrors.Add(1)
 			}
 		}
 	}
 }
 
-func indexBatch(ctx context.Context, client *discover.Client, plan *Plan, batchSize int, idPrefix string, nextID *atomic.Int64) (int, error) {
-	if len(plan.SampleDocs) == 0 {
-		return 0, fmt.Errorf("no sample docs available")
+// writeTick writes batchSize docs: each goes out as a single write with probability
+// SingleWriteRatio, the rest in one bulk request. It returns the docs indexed and the requests that failed.
+func (w *workers) writeTick(ctx context.Context, batchSize int) (indexed, errs int) {
+	if len(w.plan.SampleDocs) == 0 {
+		return 0, 1
 	}
-
-	body := buildBulkBody(plan, batchSize, idPrefix, nextID)
-
-	var resp struct {
-		Errors bool `json:"errors"`
-		Items  []struct {
-			Index struct {
-				Status int `json:"status"`
-			} `json:"index"`
-		} `json:"items"`
+	singles := 0
+	if w.cfg.SingleWriteRatio > 0 {
+		for i := 0; i < batchSize; i++ {
+			if rand.Float64() < w.cfg.SingleWriteRatio {
+				singles++
+			}
+		}
 	}
-
-	err := client.PostJSON(ctx, "/_bulk", bytes.NewReader([]byte(body)), &resp)
-	if err != nil {
-		return 0, err
-	}
-
-	indexed := 0
-	for _, item := range resp.Items {
-		if item.Index.Status >= 200 && item.Index.Status < 300 {
+	for i := 0; i < singles; i++ {
+		ok, err := w.writeSingle(ctx)
+		if err != nil {
+			errs++
+		} else if ok {
 			indexed++
 		}
 	}
-	return indexed, nil
+	if batchSize > singles {
+		n, err := w.writeBulk(ctx, batchSize-singles)
+		indexed += n
+		if err != nil {
+			errs++
+		}
+	}
+	return indexed, errs
 }
 
-func executeQuery(ctx context.Context, client *discover.Client, plan *Plan) error {
+func (w *workers) executeQuery(ctx context.Context) error {
+	plan := w.plan
 	if len(plan.IndexGroups) == 0 {
 		return fmt.Errorf("no index groups available")
 	}
@@ -309,15 +360,8 @@ func executeQuery(ctx context.Context, client *discover.Client, plan *Plan) erro
 		"query": query,
 	})
 
-	var resp struct {
-		Hits struct {
-			Total struct {
-				Value int `json:"value"`
-			} `json:"total"`
-		} `json:"hits"`
-	}
-
-	return client.PostJSON(ctx, "/"+index+"/_search", bytes.NewReader(body), &resp)
+	_, err := w.send(ctx, GroundTruthEntry{Kind: KindRead}, discover.Request{Method: http.MethodPost, Path: "/" + index + "/_search", Body: body}, nil)
+	return err
 }
 
 func buildQuery(field Field, sampleDocs []map[string]interface{}) map[string]interface{} {
@@ -381,25 +425,27 @@ func buildQuery(field Field, sampleDocs []map[string]interface{}) map[string]int
 	}
 }
 
-// buildBulkBody returns batchSize index actions for mutated sample docs. Each doc gets a new
+// buildBulkActions returns batchSize index actions for mutated sample docs. Each doc gets a new
 // id that is also its _id, so a replay of the same write overwrites rather than duplicates.
 // With an empty idPrefix the action omits _id and the cluster auto-generates it, matching
 // sources that index without explicit IDs (append-only, no per-doc version lookup).
-func buildBulkBody(plan *Plan, batchSize int, idPrefix string, nextID *atomic.Int64) string {
-	var lines []string
-	for i := 0; i < batchSize; i++ {
+func buildBulkActions(plan *Plan, batchSize int, idPrefix string, nextID *atomic.Int64) []bulkAction {
+	actions := make([]bulkAction, batchSize)
+	for i := range actions {
 		doc := mutateDoc(plan.SampleDocs[rand.Intn(len(plan.SampleDocs))])
-		meta := map[string]string{"_index": plan.WriteIndex}
+		actions[i] = bulkAction{Op: "index", Doc: doc}
 		if idPrefix != "" {
 			id := docID(idPrefix, nextID.Add(1))
 			doc["id"] = id
-			meta["_id"] = id
+			actions[i].ID = id
 		}
-		action, _ := json.Marshal(map[string]map[string]string{"index": meta})
-		docJSON, _ := json.Marshal(doc)
-		lines = append(lines, string(action), string(docJSON))
 	}
-	return strings.Join(lines, "\n") + "\n"
+	return actions
+}
+
+func buildBulkBody(plan *Plan, batchSize int, idPrefix string, nextID *atomic.Int64) string {
+	body := encodeBulk(plan.WriteIndex, buildBulkActions(plan, batchSize, idPrefix, nextID))
+	return string(body)
 }
 
 func docID(prefix string, n int64) string {

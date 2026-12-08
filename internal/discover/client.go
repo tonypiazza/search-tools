@@ -2,6 +2,7 @@
 package discover
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/tls"
@@ -244,6 +245,59 @@ func (c *Client) Put(ctx context.Context, path string, body io.Reader) ([]byte, 
 	return c.do(ctx, http.MethodPut, path, body)
 }
 
+// Delete performs a DELETE request to the given path and returns the response body.
+func (c *Client) Delete(ctx context.Context, path string) ([]byte, error) {
+	return c.do(ctx, http.MethodDelete, path, nil)
+}
+
+// Request is one HTTP request for Send. Header values override the JSON defaults.
+type Request struct {
+	Method string
+	Path   string // Path with query string
+	Body   []byte
+	Header http.Header
+}
+
+// Response is the status and body of a request sent with Send.
+type Response struct {
+	Status int
+	Body   []byte
+}
+
+// Send performs exactly one attempt, without retries, and returns any HTTP status as a Response
+// rather than an error. Callers that log each request sent (such as a ground-truth log) need
+// both: a retry would put an extra request on the wire that the caller never saw.
+func (c *Client) Send(ctx context.Context, r Request) (*Response, error) {
+	if c.replayByPath != nil {
+		return nil, fmt.Errorf("Send is not supported in replay mode")
+	}
+	var body io.Reader
+	if r.Body != nil {
+		body = bytes.NewReader(r.Body)
+	}
+	req, err := http.NewRequestWithContext(ctx, r.Method, c.baseURL+r.Path, body)
+	if err != nil {
+		return nil, fmt.Errorf("creating request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	for k, v := range r.Header {
+		req.Header[k] = v
+	}
+	c.applyAuth(req)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("executing request: %w", err)
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("reading response body: %w", err)
+	}
+	return &Response{Status: resp.StatusCode, Body: respBody}, nil
+}
+
 // GetJSON performs a GET request and unmarshals the response into dest.
 func (c *Client) GetJSON(ctx context.Context, path string, dest interface{}) error {
 	data, err := c.Get(ctx, path)
@@ -270,6 +324,15 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) ([
 
 	url := c.baseURL + path
 
+	// Buffer the body so a retry sends it again rather than an exhausted reader.
+	var payload []byte
+	if body != nil {
+		var err error
+		if payload, err = io.ReadAll(body); err != nil {
+			return nil, fmt.Errorf("reading request body: %w", err)
+		}
+	}
+
 	var lastErr error
 	for attempt := 0; attempt <= c.maxRetries; attempt++ {
 		if attempt > 0 {
@@ -280,7 +343,11 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) ([
 			}
 		}
 
-		req, err := http.NewRequestWithContext(ctx, method, url, body)
+		var reqBody io.Reader
+		if body != nil {
+			reqBody = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
 		if err != nil {
 			return nil, fmt.Errorf("creating request: %w", err)
 		}

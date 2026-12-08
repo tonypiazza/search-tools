@@ -8,6 +8,7 @@ A suite of Go CLI tools for assessing Elasticsearch/OpenSearch clusters and reco
 |------|---------|
 | `cluster-ingest` | High-performance bulk data loader (local files or URL streaming) |
 | `cluster-simulate` | Generate realistic live traffic against a cluster |
+| `cluster-verify` | Check a replayed index against its source using cluster-simulate's ground-truth log |
 | `cluster-assess` | Continuously observe cluster workload and produce a signed profile |
 | `cluster-recommend` | Generate Aiven plan recommendations from a profile (PDF, JSON, or text) |
 | `cluster-mock` | Serve a configurable mock cluster for testing the assess/discover layer |
@@ -128,6 +129,59 @@ Bursting: `--burst-multiplier N` randomly spikes traffic to Nx the baseline rate
 Introspects the cluster to build queries matching actual field types and index structures. Runs until Ctrl+C or `--duration`.
 
 Document IDs: each write gets `id` = `_id` = `<prefix>-<n>` (`--id-prefix`, default `sim-<UTC start>`), so replayed writes overwrite instead of duplicating. If the source system lets the cluster assign IDs, use `--auto-ids` to omit `_id` and reproduce its append-only indexing path.
+
+### Source-generated ID scenarios
+
+These flags produce the request shapes that test a Migration Assistant traffic replayer run with `--preserve-source-generated-ids`, which copies `_id`s the source generated into the replayed writes. Each is off by default; with none of them the workload is plain bulk `index` writes as above.
+
+| Flag | Requests |
+|------|----------|
+| `--single-write-ratio F` | Fraction of docs written one at a time with `POST /<index>/_doc`, without an ID |
+| `--beats-bulk-ratio F` | Fraction of bulk requests sent like Beats: `create` lines without `_id`, to `/_bulk?filter_path=errors,items.*.error,items.*.status,items.*.failure_store`, so the response carries no `_id` |
+| `--mixed-bulk-ratio F` | Fraction of bulk requests mixing `index` and `create` lines with and without `_id`, plus `update` and `delete` lines for due follow-ups |
+| `--update-ratio F` | Fraction of source-generated `_id`s the client received that later get an update: `POST /<index>/_update/<id>`, or an `update` line in a mixed bulk |
+| `--delete-ratio F` | As `--update-ratio`, for `DELETE /<index>/_doc/<id>` or a `delete` line |
+| `--followup-delay D` | Minimum time between a write and its update or delete (default `10s`), so the follow-up is captured in a later record |
+| `--ground-truth FILE` | One JSON line per request sent (input for `cluster-verify`) |
+
+Follow-ups only use `_id`s the source returned to the client. Docs written with `filter_path` never get one. With `--ground-truth`, every written doc also gets a unique `sim_doc_seq` field. `cluster-verify` uses it to pair a source doc with its target copy when the `_id` differs.
+
+The ground-truth log starts with a header line naming the write index. Each request line after it has `seq`, `ts`, `kind` (`single`, `bulk`, `update`, `delete` or `read`), `method`, `path` and `status` (0 if no response arrived; each retry is its own line). It also has `selected`, whether the replayer selects the request, and `expected_outcome`, the `replaySourceGeneratedIdRequests` outcome it predicts. `expected_outcome` is null when the request isn't selected or got no response. A `single` line adds `returned_id` and `doc_seq` (the doc's `sim_doc_seq`); `update` and `delete` lines add `target_id` (and `update_doc`). A `bulk` line adds one entry per action line: `op`, `id`, `had_id`, `item_status`, `returned_id` (null under `filter_path`), `doc_seq` for `index` and `create` lines, and `predicted` (the `replaySourceGeneratedIdBulkItems` outcome). It also adds `predicted_items`, the totals of those.
+
+## cluster-verify
+
+Compares an index on a source and a target cluster after a replay has drained, using the log written by `cluster-simulate --ground-truth`.
+
+```bash
+cluster-verify \
+  --source-host http://source:9200 --source-auth none \
+  --target-host https://target:9200 --target-auth basic --target-user admin --target-pass secret \
+  --ground-truth gt.jsonl
+```
+
+Point `--source-host` at the source cluster itself, not the capture proxy. Each cluster takes the usual connection flags with a `--source-` or `--target-` prefix. `--index` overrides the index named in the log.
+
+It scrolls every `_id` on both sides with `_source: false`. It then fetches `_source` with `_mget` for the docs the run wrote and for any doc on only one side, keeping only a hash and the `sim_doc_seq` of each. Docs are paired by `_id`, or by `sim_doc_seq` when the `_id` differs. It reports per category:
+
+- docs the run wrote: present on both with the same `_source` (updated docs must also carry the update on the source), or missing or different on either side;
+- deleted docs present on either side;
+- `filter_path` docs on the source whose target copy has another `_id`. These are expected divergence, because the client never learned their `_id`s;
+- docs on the target under a different `_id` than on the source. This covers written docs, docs deleted on the source (the replayed delete missed the target copy), and writes the client got no answer to. A replayer without the source response (`SOURCE_RESPONSE_UNAVAILABLE`) can't preserve the `_id`, so `--allow-unpreserved N` lets up to N through. Set it to that counter's value. The default, 0, fails on any;
+- updates and deletes that got no response or a 5xx, which are not checked because their effect on the source is unknown;
+- any other doc on only one side, including a second target copy of one source doc.
+
+It then prints the counter totals the log predicts, for comparison with the replayer's metrics. `SOURCE_RESPONSE_UNAVAILABLE` depends on capture timing, so it isn't predicted.
+
+Exit status: 0 on pass, 1 on unexpected differences, 2 if verification could not run.
+
+### Testing a replayer with these tools
+
+1. Create the write index on the source with some documents (the simulator samples them), and migrate its metadata to the target.
+2. Run `cluster-simulate` through the capture proxy with `--auto-ids`, the scenario ratios and `--ground-truth`.
+3. Let the replayer drain, then run `cluster-verify` against the source and target directly.
+4. Compare its predicted counter totals with the replayer's `replaySourceGeneratedIdRequests` and `replaySourceGeneratedIdBulkItems` metrics.
+
+A dry run with `cluster-verify` pointed at the source as both source and target must pass.
 
 ## cluster-assess
 

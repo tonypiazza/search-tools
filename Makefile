@@ -3,7 +3,7 @@
 # Prerequisites: go, jq, make
 
 BINDIR := bin
-BINS := cluster-assess cluster-recommend cluster-simulate cluster-ingest cluster-mock
+BINS := cluster-assess cluster-recommend cluster-simulate cluster-verify cluster-ingest cluster-mock
 # Release signing key for cluster-assess profiles (PEM, PKCS#8 Ed25519). Kept outside the
 # repo. When absent, cluster-assess builds as a development binary with an ephemeral key.
 SIGNING_KEY ?= $(HOME)/.config/search-tools/signing/v1-2026.pem

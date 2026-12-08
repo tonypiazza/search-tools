@@ -41,6 +41,15 @@ func main() {
 	cmd.Flags().String("id-prefix", "", "Prefix for written doc IDs, <prefix>-<n> (default sim-<UTC start time>)")
 	cmd.Flags().Bool("auto-ids", false, "Omit _id and let the cluster auto-generate it, like a source that indexes without explicit IDs")
 
+	// Source-generated-ID scenarios, for testing a replayer that preserves IDs the source generated
+	cmd.Flags().Float64("single-write-ratio", 0, "Fraction of docs (0-1) written with single POST /<index>/_doc requests without an ID, instead of bulk")
+	cmd.Flags().Float64("beats-bulk-ratio", 0, "Fraction of bulk requests (0-1) sent like Beats: create lines without _id, with a filter_path that leaves no _id in the response")
+	cmd.Flags().Float64("mixed-bulk-ratio", 0, "Fraction of bulk requests (0-1) mixing index and create lines with and without _id, plus update and delete lines for due follow-ups")
+	cmd.Flags().Float64("update-ratio", 0, "Fraction of cluster-generated _ids (0-1) the client received that later get an update (POST /<index>/_update/<id> or a bulk update line)")
+	cmd.Flags().Float64("delete-ratio", 0, "Fraction of cluster-generated _ids (0-1) the client received that later get a delete (DELETE /<index>/_doc/<id> or a bulk delete line)")
+	cmd.Flags().Duration("followup-delay", 10*time.Second, "Minimum time between a write and its update or delete, so the follow-up is captured in a later record")
+	cmd.Flags().String("ground-truth", "", "Write one JSON line per request sent, with the replayer outcome it predicts, to this file (input for cluster-verify)")
+
 	if err := cmd.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -70,10 +79,39 @@ func runWorkload(cmd *cobra.Command, args []string) error {
 	if autoIDs && idPrefix != "" {
 		return fmt.Errorf("--auto-ids and --id-prefix are mutually exclusive")
 	}
+	defaultPrefix := "sim-" + time.Now().UTC().Format("20060102T150405Z")
+	mixedIDPrefix := idPrefix
 	if autoIDs {
 		idPrefix = ""
+		mixedIDPrefix = defaultPrefix
 	} else if idPrefix == "" {
-		idPrefix = "sim-" + time.Now().UTC().Format("20060102T150405Z")
+		idPrefix = defaultPrefix
+		mixedIDPrefix = defaultPrefix
+	}
+
+	singleWriteRatio, _ := cmd.Flags().GetFloat64("single-write-ratio")
+	beatsBulkRatio, _ := cmd.Flags().GetFloat64("beats-bulk-ratio")
+	mixedBulkRatio, _ := cmd.Flags().GetFloat64("mixed-bulk-ratio")
+	updateRatio, _ := cmd.Flags().GetFloat64("update-ratio")
+	deleteRatio, _ := cmd.Flags().GetFloat64("delete-ratio")
+	followupDelay, _ := cmd.Flags().GetDuration("followup-delay")
+	groundTruthPath, _ := cmd.Flags().GetString("ground-truth")
+	for name, v := range map[string]float64{
+		"--single-write-ratio": singleWriteRatio, "--beats-bulk-ratio": beatsBulkRatio, "--mixed-bulk-ratio": mixedBulkRatio,
+		"--update-ratio": updateRatio, "--delete-ratio": deleteRatio,
+	} {
+		if v < 0 || v > 1 {
+			return fmt.Errorf("%s must be between 0 and 1", name)
+		}
+	}
+	if beatsBulkRatio+mixedBulkRatio > 1 {
+		return fmt.Errorf("--beats-bulk-ratio plus --mixed-bulk-ratio must not exceed 1")
+	}
+	if updateRatio+deleteRatio > 1 {
+		return fmt.Errorf("--update-ratio plus --delete-ratio must not exceed 1")
+	}
+	if followupDelay < 0 {
+		return fmt.Errorf("--followup-delay must not be negative")
 	}
 
 	// Build client
@@ -144,17 +182,36 @@ func runWorkload(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(os.Stderr, "\nStarting workload: mode=%s, write=%d docs/sec, read=%d queries/sec, workers=%d (Ctrl+C to stop)\n",
 		mode, writeRate, readRate, workers)
 
+	var groundTruth *workload.GroundTruth
+	if groundTruthPath != "" {
+		groundTruth, err = workload.CreateGroundTruth(groundTruthPath, plan.WriteIndex, time.Now())
+		if err != nil {
+			return err
+		}
+	}
+
 	// Run the workload
 	config := workload.Config{
-		WriteRate:       writeRate,
-		ReadRate:        readRate,
-		Workers:         workers,
-		BurstMultiplier: burstMultiplier,
-		IDPrefix:        idPrefix,
-		Plan:            plan,
+		WriteRate:        writeRate,
+		ReadRate:         readRate,
+		Workers:          workers,
+		BurstMultiplier:  burstMultiplier,
+		IDPrefix:         idPrefix,
+		Plan:             plan,
+		SingleWriteRatio: singleWriteRatio,
+		BeatsBulkRatio:   beatsBulkRatio,
+		MixedBulkRatio:   mixedBulkRatio,
+		MixedIDPrefix:    mixedIDPrefix,
+		UpdateRatio:      updateRatio,
+		DeleteRatio:      deleteRatio,
+		FollowupDelay:    followupDelay,
+		GroundTruth:      groundTruth,
 	}
 
 	stats, err := workload.Run(ctx, client, config)
+	if closeErr := groundTruth.Close(); closeErr != nil {
+		return fmt.Errorf("writing ground-truth log: %w", closeErr)
+	}
 	if err != nil && ctx.Err() == nil {
 		return fmt.Errorf("workload error: %w", err)
 	}
@@ -171,11 +228,21 @@ func runWorkload(cmd *cobra.Command, args []string) error {
 	} else {
 		fmt.Fprintf(os.Stderr, "  Doc IDs:           %s-1 .. %s\n", idPrefix, stats.LastID)
 	}
+	if singleWriteRatio > 0 {
+		fmt.Fprintf(os.Stderr, "  Single Writes:     %d\n", stats.SingleWrites)
+	}
+	if updateRatio > 0 || deleteRatio > 0 {
+		fmt.Fprintf(os.Stderr, "  Updates/Deletes:   %d / %d (%d errors, %d not sent before the run ended)\n",
+			stats.Updates, stats.Deletes, stats.FollowupErrors, stats.FollowupsPending)
+	}
 	fmt.Fprintf(os.Stderr, "  Queries Executed:  %d (%.0f queries/sec)\n", stats.QueriesExecuted, stats.ActualReadRate)
 	fmt.Fprintf(os.Stderr, "  Write Errors:      %d\n", stats.WriteErrors)
 	fmt.Fprintf(os.Stderr, "  Read Errors:       %d\n", stats.ReadErrors)
 	fmt.Fprintf(os.Stderr, "  Avg Write Latency: %s\n", stats.AvgWriteLatency.Round(time.Millisecond))
 	fmt.Fprintf(os.Stderr, "  Avg Read Latency:  %s\n", stats.AvgReadLatency.Round(time.Millisecond))
+	if groundTruthPath != "" {
+		fmt.Fprintf(os.Stderr, "  Ground Truth:      %s\n", groundTruthPath)
+	}
 	fmt.Fprintf(os.Stderr, "═══════════════════════════════════════════════════════════\n")
 
 	return nil
