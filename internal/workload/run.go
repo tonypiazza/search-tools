@@ -186,8 +186,13 @@ func runWriter(ctx context.Context, client *discover.Client, plan *Plan, targetR
 				}
 			}
 
+			if ctx.Err() != nil {
+				return
+			}
+
 			start := time.Now()
-			n, err := indexBatch(ctx, client, plan, batchSize, idPrefix, nextID)
+			// Finish a batch already sent when the run ends: aborting it loses its count while the cluster may still apply it.
+			n, err := indexBatch(context.WithoutCancel(ctx), client, plan, batchSize, idPrefix, nextID)
 			latency := time.Since(start)
 
 			docs.Add(int64(n))

@@ -1,11 +1,61 @@
 package workload
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/aiven/cluster-assess/internal/discover"
 )
+
+func TestRunWriter_FinishesInFlightBatchWhenRunEnds(t *testing.T) {
+	sent := make(chan struct{}, 1)
+	var acknowledged atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case sent <- struct{}{}:
+		default:
+		}
+		time.Sleep(300 * time.Millisecond)
+		items := make([]string, 50)
+		for i := range items {
+			items[i] = `{"index":{"status":201}}`
+		}
+		acknowledged.Add(50)
+		fmt.Fprintf(w, `{"errors":false,"items":[%s]}`, strings.Join(items, ","))
+	}))
+	defer srv.Close()
+
+	client, err := discover.NewClient(discover.ClientConfig{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := &Plan{WriteIndex: "pushevent", SampleDocs: []map[string]interface{}{{"id": "1"}}}
+	var nextID, docs, errs, latency atomic.Int64
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		runWriter(ctx, client, plan, 5000, 0, "sim-test", &nextID, &docs, &errs, &latency)
+		close(done)
+	}()
+	<-sent
+	cancel()
+	<-done
+
+	if errs.Load() != 0 {
+		t.Errorf("write errors = %d, want 0", errs.Load())
+	}
+	if docs.Load() != acknowledged.Load() || docs.Load() == 0 {
+		t.Errorf("docs counted = %d, server acknowledged %d", docs.Load(), acknowledged.Load())
+	}
+}
 
 func TestBuildBulkBody_AssignsSequentialIDs(t *testing.T) {
 	plan := &Plan{
