@@ -19,12 +19,18 @@ type DocInfo struct {
 	Seq       int64 // sim_doc_seq; 0 if absent
 }
 
+// Loc is where a doc lives: its concrete index (a backing index, for a data stream) and routing.
+type Loc struct {
+	Index   string
+	Routing string
+}
+
 // Cluster is the read access verify needs to one cluster.
 type Cluster interface {
-	// IDs returns every _id in the index.
-	IDs(ctx context.Context, index string) (map[string]struct{}, error)
-	// Docs returns a digest of the _source of each id found.
-	Docs(ctx context.Context, index string, ids []string) (map[string]DocInfo, error)
+	// IDs returns the location of every _id in the index or data stream.
+	IDs(ctx context.Context, index string) (map[string]Loc, error)
+	// Docs returns a digest of the _source of each doc, in the given order. A doc that isn't found is an error.
+	Docs(ctx context.Context, ids []string, locs map[string]Loc) (map[string]DocInfo, error)
 }
 
 // Digest summarizes a raw _source.
@@ -128,6 +134,20 @@ func Verify(ctx context.Context, exp *Expectations, source, target Cluster, opts
 	untracked := newCat(&Category{Name: "Docs on both not written by this run (not checked)", Note: "pre-existing, or written by an unanswered request"})
 	onlySource := newCat(&Category{Name: "Unexpected docs only on source", Failure: true})
 	onlyTarget := newCat(&Category{Name: "Unexpected docs only on target", Failure: true})
+	routingDiff := newCat(&Category{Name: "Docs with different routing on target", Failure: true, Note: "the replay dropped or changed routing"})
+	streamDiff := newCat(&Category{Name: "Docs in a data stream on only one side", Failure: true,
+		Note: "a data stream on one cluster is a plain index on the other (was the index template migrated?)"})
+
+	// checkLoc compares where a source doc and its target copy live. Neither shows in _source.
+	checkLoc := func(srcID, tgtID string) {
+		s, t := srcIDs[srcID], tgtIDs[tgtID]
+		if s.Routing != t.Routing {
+			routingDiff.add(srcID)
+		}
+		if isBackingIndex(s.Index) != isBackingIndex(t.Index) {
+			streamDiff.add(srcID)
+		}
+	}
 
 	var tracked []string
 	for id := range exp.Live {
@@ -138,11 +158,11 @@ func Verify(ctx context.Context, exp *Expectations, source, target Cluster, opts
 	sort.Strings(tracked)
 	srcOnly, tgtOnly := difference(srcIDs, tgtIDs), difference(tgtIDs, srcIDs)
 
-	srcDocs, err := source.Docs(ctx, index, present(append(append([]string(nil), tracked...), srcOnly...), srcIDs))
+	srcDocs, err := source.Docs(ctx, present(append(append([]string(nil), tracked...), srcOnly...), srcIDs), srcIDs)
 	if err != nil {
 		return nil, fmt.Errorf("source: %w", err)
 	}
-	tgtDocs, err := target.Docs(ctx, index, present(append(append([]string(nil), tracked...), tgtOnly...), tgtIDs))
+	tgtDocs, err := target.Docs(ctx, present(append(append([]string(nil), tracked...), tgtOnly...), tgtIDs), tgtIDs)
 	if err != nil {
 		return nil, fmt.Errorf("target: %w", err)
 	}
@@ -175,6 +195,7 @@ func Verify(ctx context.Context, exp *Expectations, source, target Cluster, opts
 		case !onTgt:
 			if tid, ok := claim(srcDocs[id].Seq); ok {
 				claimed[tid] = true
+				checkLoc(id, tid)
 				notPreserved.add(id)
 				if tgtDocs[tid].Hash != srcDocs[id].Hash {
 					notPreservedDiff.add(id)
@@ -227,6 +248,7 @@ func Verify(ctx context.Context, exp *Expectations, source, target Cluster, opts
 		if exp.Filtered[seq] || exp.Unanswered[seq] {
 			if tid, ok := claim(seq); ok {
 				claimed[tid] = true
+				checkLoc(id, tid)
 				if exp.Filtered[seq] {
 					filtered.add(id)
 				} else {
@@ -243,7 +265,11 @@ func Verify(ctx context.Context, exp *Expectations, source, target Cluster, opts
 		}
 	}
 	for id := range srcIDs {
-		if _, ok := tgtIDs[id]; ok && !isTracked[id] && !exp.Uncertain[id] {
+		if _, ok := tgtIDs[id]; !ok {
+			continue
+		}
+		checkLoc(id, id)
+		if !isTracked[id] && !exp.Uncertain[id] {
 			untracked.add(id)
 		}
 	}
@@ -255,8 +281,11 @@ func Verify(ctx context.Context, exp *Expectations, source, target Cluster, opts
 	return r, nil
 }
 
+// isBackingIndex reports whether index is a data stream's backing index (Elasticsearch and OpenSearch name them .ds-<stream>-<generation>).
+func isBackingIndex(index string) bool { return strings.HasPrefix(index, ".ds-") }
+
 // difference returns the ids in a that are not in b, sorted.
-func difference(a, b map[string]struct{}) []string {
+func difference(a, b map[string]Loc) []string {
 	var out []string
 	for id := range a {
 		if _, ok := b[id]; !ok {
@@ -267,7 +296,7 @@ func difference(a, b map[string]struct{}) []string {
 	return out
 }
 
-func present(ids []string, in map[string]struct{}) []string {
+func present(ids []string, in map[string]Loc) []string {
 	var out []string
 	for _, id := range ids {
 		if _, ok := in[id]; ok {

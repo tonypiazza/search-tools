@@ -11,9 +11,10 @@ import (
 	"github.com/aiven/cluster-assess/internal/workload"
 )
 
-// Expectations is what the ground-truth log says the index should contain after the run.
+// Expectations is what the ground-truth log says one index or data stream should contain after the run.
 type Expectations struct {
-	Index string
+	Index      string
+	DataStream string // Data stream the run also wrote to, from the header
 
 	Live      map[string]*Doc // _ids written and acknowledged, not deleted since
 	Deleted   map[string]bool // _ids deleted with an acknowledged request or bulk line
@@ -42,9 +43,11 @@ type Predicted struct {
 	NoResponse  int            // Requests of any kind that got no response
 }
 
-// LoadGroundTruth reads a ground-truth log. Entries are processed in file order, which puts every
-// write before its update or delete: a follow-up is only scheduled after the write's entry is recorded.
-func LoadGroundTruth(r io.Reader) (*Expectations, error) {
+// LoadGroundTruth reads a ground-truth log, keeping the docs written to index ("" for the write
+// index named in the header). Predicted counter totals cover every request. Entries are processed
+// in file order, which puts every write before its update or delete: a follow-up is only scheduled
+// after the write's entry is recorded.
+func LoadGroundTruth(r io.Reader, index string) (*Expectations, error) {
 	exp := &Expectations{
 		Live:       map[string]*Doc{},
 		Deleted:    map[string]bool{},
@@ -54,6 +57,8 @@ func LoadGroundTruth(r io.Reader) (*Expectations, error) {
 		Unanswered: map[int64]bool{},
 		Predicted:  Predicted{Requests: map[string]int{}, Items: map[string]int{}, ByKind: map[string]int{}},
 	}
+	header := ""
+	sawIndexField := false
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 1<<20), 1<<30)
 	for n := 1; sc.Scan(); n++ {
@@ -62,10 +67,28 @@ func LoadGroundTruth(r io.Reader) (*Expectations, error) {
 			return nil, fmt.Errorf("ground truth line %d: %w", n, err)
 		}
 		if e.Kind == workload.KindHeader {
-			exp.Index = e.Index
+			header, exp.DataStream = e.Index, e.DataStream
+			if index == "" {
+				index = e.Index
+			}
+			exp.Index = index
 			continue
 		}
-		exp.add(e)
+		if e.Index != "" {
+			sawIndexField = true
+		}
+		for _, l := range e.Lines {
+			if l.Index != "" {
+				sawIndexField = true
+			}
+		}
+		// A log written before entries named their index wrote only to one index, which --index
+		// may rename (an alias, or an index restored under another name).
+		legacy := header
+		if index != header && index != exp.DataStream {
+			legacy = index
+		}
+		exp.add(e, legacy)
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("reading ground truth: %w", err)
@@ -73,10 +96,21 @@ func LoadGroundTruth(r io.Reader) (*Expectations, error) {
 	if exp.Index == "" {
 		return nil, fmt.Errorf("ground truth has no header line with the index")
 	}
+	if exp.Index != header && exp.Index != exp.DataStream && sawIndexField {
+		names := header
+		if exp.DataStream != "" {
+			names += " and data stream " + exp.DataStream
+		}
+		return nil, fmt.Errorf("--index %s was not written by this run, which wrote to %s", exp.Index, names)
+	}
+	if len(exp.Live) == 0 && len(exp.Deleted) == 0 && len(exp.Filtered) == 0 && len(exp.Uncertain) == 0 && len(exp.Unanswered) == 0 {
+		return nil, fmt.Errorf("ground truth has no writes to %s to verify", exp.Index)
+	}
 	return exp, nil
 }
 
-func (exp *Expectations) add(e workload.GroundTruthEntry) {
+// add records one entry. Entries and lines without an index field count as written to legacy.
+func (exp *Expectations) add(e workload.GroundTruthEntry, legacy string) {
 	p := &exp.Predicted
 	p.ByKind[e.Kind]++
 	if e.Status == 0 {
@@ -94,9 +128,18 @@ func (exp *Expectations) add(e workload.GroundTruthEntry) {
 		}
 	}
 
+	inIndex := func(name string) bool {
+		if name == "" {
+			name = legacy
+		}
+		return name == exp.Index
+	}
 	ok := e.Status >= 200 && e.Status < 300
 	// No response, or a 5xx: the source may still have applied the request.
 	unknown := e.Status == 0 || e.Status >= 500
+	if e.Kind != workload.KindBulk && !inIndex(e.Index) {
+		return
+	}
 	switch e.Kind {
 	case workload.KindSingle:
 		switch {
@@ -109,12 +152,17 @@ func (exp *Expectations) add(e workload.GroundTruthEntry) {
 		if e.Status != 200 {
 			if unknown {
 				for _, l := range e.Lines {
-					exp.unknownLine(l)
+					if inIndex(l.Index) {
+						exp.unknownLine(l)
+					}
 				}
 			}
 			return
 		}
 		for _, l := range e.Lines {
+			if !inIndex(l.Index) {
+				continue
+			}
 			if l.ItemStatus < 200 || l.ItemStatus >= 300 {
 				if l.ItemStatus == 0 || l.ItemStatus >= 500 {
 					exp.unknownLine(l)

@@ -143,10 +143,17 @@ These flags produce the request shapes that test a Migration Assistant traffic r
 | `--delete-ratio F` | As `--update-ratio`, for `DELETE /<index>/_doc/<id>` or a `delete` line |
 | `--followup-delay D` | Minimum time between a write and its update or delete (default `10s`), so the follow-up is captured in a later record |
 | `--ground-truth FILE` | One JSON line per request sent (input for `cluster-verify`) |
+| `--failure-ratio F` | Fraction of docs written with `"sim-type-conflict"` in a top-level number, date or boolean field of the mapping (`@timestamp` for the data stream), so the source rejects them. Expected: `SOURCE_STATUS_NOT_OK` for single writes; `SOURCE_ITEM_FAILED` for bulk lines without `_id` (`HAD_ID` with one) |
+| `--single-write-query-ratio F` | Fraction of single writes with a random mix of `refresh`, `routing`, `op_type=index\|create` and, with `--pipeline`, `pipeline`. The replayer must keep them, adding `op_type=create` only when `op_type` is absent. Updates and deletes of a routed doc carry its routing |
+| `--pipeline NAME` | Ingest pipeline single writes may name. It must already exist on the source and the target (Migration Assistant doesn't migrate pipelines) |
+| `--gzip-bulk-ratio F` | Fraction of bulk requests sent with a gzip body and `Content-Encoding: gzip` |
+| `--new-connection-ratio F` | Fraction of requests sent with `Connection: close` instead of on a reused connection. Logged as `connection: "close"`, to correlate with `SOURCE_RESPONSE_UNAVAILABLE` |
+| `--data-stream NAME` | Existing data stream to also write to: single writes, and bulk `create` lines (with `@timestamp`). A data stream takes no updates or deletes by `_id`, no `index` actions and no custom routing, so its docs get none |
+| `--data-stream-ratio F` | Fraction of write requests sent to `--data-stream` instead of the write index (default `0.5`) |
 
 Follow-ups only use `_id`s the source returned to the client. Docs written with `filter_path` never get one. With `--ground-truth`, every written doc also gets a unique `sim_doc_seq` field. `cluster-verify` uses it to pair a source doc with its target copy when the `_id` differs.
 
-The ground-truth log starts with a header line naming the write index. Each request line after it has `seq`, `ts`, `kind` (`single`, `bulk`, `update`, `delete` or `read`), `method`, `path` and `status` (0 if no response arrived; each retry is its own line). It also has `selected`, whether the replayer selects the request, and `expected_outcome`, the `replaySourceGeneratedIdRequests` outcome it predicts. `expected_outcome` is null when the request isn't selected or got no response. A `single` line adds `returned_id` and `doc_seq` (the doc's `sim_doc_seq`); `update` and `delete` lines add `target_id` (and `update_doc`). A `bulk` line adds one entry per action line: `op`, `id`, `had_id`, `item_status`, `returned_id` (null under `filter_path`), `doc_seq` for `index` and `create` lines, and `predicted` (the `replaySourceGeneratedIdBulkItems` outcome). It also adds `predicted_items`, the totals of those.
+The ground-truth log starts with a header line naming the write index. Each request line after it has `seq`, `ts`, `kind` (`single`, `bulk`, `update`, `delete` or `read`), `method`, `path` and `status` (0 if no response arrived; each retry is its own line). It also has `index` (the index or data stream written to), `content_encoding` and `connection` when set, `type_conflict` for a deliberately rejected doc, and `selected`, whether the replayer selects the request, and `expected_outcome`, the `replaySourceGeneratedIdRequests` outcome it predicts. `expected_outcome` is null when the request isn't selected or got no response. A `single` line adds `returned_id` and `doc_seq` (the doc's `sim_doc_seq`); `update` and `delete` lines add `target_id` (and `update_doc`). A `bulk` line adds one entry per action line: `op`, `index`, `id`, `routing`, `had_id`, `type_conflict`, `item_status`, `returned_id` (null under `filter_path`), `doc_seq` for `index` and `create` lines, and `predicted` (the `replaySourceGeneratedIdBulkItems` outcome). It also adds `predicted_items`, the totals of those.
 
 ## cluster-verify
 
@@ -159,15 +166,16 @@ cluster-verify \
   --ground-truth gt.jsonl
 ```
 
-Point `--source-host` at the source cluster itself, not the capture proxy. Each cluster takes the usual connection flags with a `--source-` or `--target-` prefix. `--index` overrides the index named in the log.
+Point `--source-host` at the source cluster itself, not the capture proxy. Each cluster takes the usual connection flags with a `--source-` or `--target-` prefix. `--index` selects the index or data stream to compare (default: the write index named in the log). For a run with `--data-stream`, run it once for the index and once with `--index <data stream>`. An `--index` the run didn't write to is an error, except for a log from before the log named each request's index, where `--index` renames its one index (an alias, say). The predicted counter totals cover the whole run either way.
 
-It scrolls every `_id` on both sides with `_source: false`. It then fetches `_source` with `_mget` for the docs the run wrote and for any doc on only one side, keeping only a hash and the `sim_doc_seq` of each. Docs are paired by `_id`, or by `sim_doc_seq` when the `_id` differs. It reports per category:
+It scrolls every `_id` on both sides with `_source: false`. It then fetches `_source` with `_mget` for the docs the run wrote and for any doc on only one side, using each doc's concrete index and routing from the scroll (`_mget` can't address a data stream by name, and a routed doc needs its routing), keeping only a hash and the `sim_doc_seq` of each. Docs are paired by `_id`, or by `sim_doc_seq` when the `_id` differs. It reports per category:
 
 - docs the run wrote: present on both with the same `_source` (updated docs must also carry the update on the source), or missing or different on either side;
 - deleted docs present on either side;
 - `filter_path` docs on the source whose target copy has another `_id`. These are expected divergence, because the client never learned their `_id`s;
 - docs on the target under a different `_id` than on the source. This covers written docs, docs deleted on the source (the replayed delete missed the target copy), and writes the client got no answer to. A replayer without the source response (`SOURCE_RESPONSE_UNAVAILABLE`) can't preserve the `_id`, so `--allow-unpreserved N` lets up to N through. Set it to that counter's value. The default, 0, fails on any;
 - updates and deletes that got no response or a 5xx, which are not checked because their effect on the source is unknown;
+- docs whose routing differs between source and target, or that are in a data stream on one side and a plain index on the other (a data stream's template that wasn't migrated). Neither shows in `_source`;
 - any other doc on only one side, including a second target copy of one source doc.
 
 It then prints the counter totals the log predicts, for comparison with the replayer's metrics. `SOURCE_RESPONSE_UNAVAILABLE` depends on capture timing, so it isn't predicted.
@@ -176,7 +184,7 @@ Exit status: 0 on pass, 1 on unexpected differences, 2 if verification could not
 
 ### Testing a replayer with these tools
 
-1. Create the write index on the source with some documents (the simulator samples them), and migrate its metadata to the target.
+1. Create the write index on the source with some documents (the simulator samples them), and migrate its metadata to the target. Its mapping must not be `dynamic: strict`: the simulator adds `created_at` and `sim_doc_seq`. For `--data-stream`, create the index template and data stream first; for `--pipeline`, create the pipeline on both clusters.
 2. Run `cluster-simulate` through the capture proxy with `--auto-ids`, the scenario ratios and `--ground-truth`.
 3. Let the replayer drain, then run `cluster-verify` against the source and target directly.
 4. Compare its predicted counter totals with the replayer's `replaySourceGeneratedIdRequests` and `replaySourceGeneratedIdBulkItems` metrics.

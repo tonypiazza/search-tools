@@ -60,6 +60,11 @@ type GroundTruthEntry struct {
 	Status int    `json:"status"`         // 0 when no response was received
 	Error  string `json:"error,omitempty"`
 
+	Index           string `json:"index,omitempty"`            // Index or data stream written to; for the header, the write index
+	ContentEncoding string `json:"content_encoding,omitempty"` // "gzip" for a compressed request body
+	Connection      string `json:"connection,omitempty"`       // "close" when sent on a connection that isn't reused
+	TypeConflict    bool   `json:"type_conflict,omitempty"`    // single: the doc has a value that conflicts with the mapping
+
 	ReturnedID string                 `json:"returned_id,omitempty"` // single
 	DocSeq     int64                  `json:"doc_seq,omitempty"`     // single: sim_doc_seq of the doc sent
 	TargetID   string                 `json:"target_id,omitempty"`   // update, delete
@@ -72,20 +77,23 @@ type GroundTruthEntry struct {
 	ExpectedOutcome *string `json:"expected_outcome"` // Null when not selected, or when no response was received
 
 	// Header only
-	Index     string `json:"index,omitempty"`
-	StartedAt string `json:"started_at,omitempty"`
+	StartedAt  string `json:"started_at,omitempty"`
+	DataStream string `json:"data_stream,omitempty"`
 }
 
 // BulkLine describes one action line of a bulk request and its response item.
 type BulkLine struct {
-	Op         string                 `json:"op"`
-	ID         string                 `json:"id,omitempty"` // _id sent in the action line
-	HadID      bool                   `json:"had_id"`
-	ItemStatus int                    `json:"item_status"`       // 0 when the item or its status is missing
-	ReturnedID *string                `json:"returned_id"`       // Null when the response has no _id (filter_path)
-	DocSeq     int64                  `json:"doc_seq,omitempty"` // index/create lines: sim_doc_seq of the doc sent, to match docs whose _id differs
-	UpdateDoc  map[string]interface{} `json:"update_doc,omitempty"`
-	Predicted  string                 `json:"predicted,omitempty"` // Item outcome, when the replayer counts items
+	Op           string                 `json:"op"`
+	Index        string                 `json:"index,omitempty"`   // _index in the action line
+	ID           string                 `json:"id,omitempty"`      // _id sent in the action line
+	Routing      string                 `json:"routing,omitempty"` // routing in the action line
+	TypeConflict bool                   `json:"type_conflict,omitempty"`
+	HadID        bool                   `json:"had_id"`
+	ItemStatus   int                    `json:"item_status"`       // 0 when the item or its status is missing
+	ReturnedID   *string                `json:"returned_id"`       // Null when the response has no _id (filter_path)
+	DocSeq       int64                  `json:"doc_seq,omitempty"` // index/create lines: sim_doc_seq of the doc sent, to match docs whose _id differs
+	UpdateDoc    map[string]interface{} `json:"update_doc,omitempty"`
+	Predicted    string                 `json:"predicted,omitempty"` // Item outcome, when the replayer counts items
 }
 
 // GroundTruth appends entries to a JSONL file. It is safe for concurrent use; a nil
@@ -97,14 +105,15 @@ type GroundTruth struct {
 	seq atomic.Int64
 }
 
-// CreateGroundTruth creates the log at path and writes its header line.
-func CreateGroundTruth(path, index string, start time.Time) (*GroundTruth, error) {
+// CreateGroundTruth creates the log at path and writes its header line. dataStream is the data
+// stream the run also writes to, if any.
+func CreateGroundTruth(path, index, dataStream string, start time.Time) (*GroundTruth, error) {
 	f, err := os.Create(path)
 	if err != nil {
 		return nil, fmt.Errorf("creating ground-truth log: %w", err)
 	}
 	g := &GroundTruth{f: f, w: bufio.NewWriter(f)}
-	g.write(GroundTruthEntry{Kind: KindHeader, TS: start.UTC().Format(time.RFC3339Nano), Index: index, StartedAt: start.UTC().Format(time.RFC3339)})
+	g.write(GroundTruthEntry{Kind: KindHeader, TS: start.UTC().Format(time.RFC3339Nano), Index: index, DataStream: dataStream, StartedAt: start.UTC().Format(time.RFC3339)})
 	return g, nil
 }
 

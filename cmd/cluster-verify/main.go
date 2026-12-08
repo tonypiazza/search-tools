@@ -38,7 +38,7 @@ Exit status: 0 on pass, 1 on unexpected differences, 2 if verification could not
 	cmd.MarkFlagRequired("target-host")
 	cmd.Flags().String("ground-truth", "", "Ground-truth log written by cluster-simulate --ground-truth (required)")
 	cmd.MarkFlagRequired("ground-truth")
-	cmd.Flags().String("index", "", "Index to compare (default: the index named in the ground-truth log)")
+	cmd.Flags().String("index", "", "Index or data stream to compare (default: the write index named in the ground-truth log)")
 	cmd.Flags().Int("allow-unpreserved", 0, "Docs allowed on the target under a different _id than on the source; set to the replayer's SOURCE_RESPONSE_UNAVAILABLE count")
 
 	if err := cmd.Execute(); err != nil {
@@ -104,12 +104,12 @@ func runVerify(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("opening ground truth: %w", err)
 	}
 	defer f.Close()
-	exp, err := verify.LoadGroundTruth(f)
+	exp, err := verify.LoadGroundTruth(f, index)
 	if err != nil {
 		return err
 	}
-	if index != "" {
-		exp.Index = index
+	if exp.DataStream != "" && index == "" {
+		fmt.Fprintf(os.Stderr, "The run also wrote to data stream %s; verify it with --index %s.\n", exp.DataStream, exp.DataStream)
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -256,6 +256,7 @@ type Request struct {
 	Path   string // Path with query string
 	Body   []byte
 	Header http.Header
+	Close  bool // Send Connection: close and don't reuse the connection
 }
 
 // Response is the status and body of a request sent with Send.
@@ -284,6 +285,7 @@ func (c *Client) Send(ctx context.Context, r Request) (*Response, error) {
 	for k, v := range r.Header {
 		req.Header[k] = v
 	}
+	req.Close = r.Close
 	c.applyAuth(req)
 
 	resp, err := c.httpClient.Do(req)

@@ -21,8 +21,9 @@ type ClientCluster struct {
 	Client *discover.Client
 }
 
-// IDs refreshes the index, then scrolls every _id without _source in _doc order.
-func (c ClientCluster) IDs(ctx context.Context, index string) (map[string]struct{}, error) {
+// IDs refreshes the index or data stream, then scrolls every _id without _source in _doc order,
+// keeping each doc's concrete index and routing so Docs can fetch it.
+func (c ClientCluster) IDs(ctx context.Context, index string) (map[string]Loc, error) {
 	esc := url.PathEscape(index)
 	if _, err := c.Client.Post(ctx, "/"+esc+"/_refresh", nil); err != nil {
 		return nil, fmt.Errorf("refreshing %s: %w", index, err)
@@ -32,17 +33,19 @@ func (c ClientCluster) IDs(ctx context.Context, index string) (map[string]struct
 		ScrollID string `json:"_scroll_id"`
 		Hits     struct {
 			Hits []struct {
-				ID string `json:"_id"`
+				Index   string `json:"_index"`
+				ID      string `json:"_id"`
+				Routing string `json:"_routing"`
 			} `json:"hits"`
 		} `json:"hits"`
 	}
-	const filter = "filter_path=_scroll_id,hits.hits._id"
+	const filter = "filter_path=_scroll_id,hits.hits._id,hits.hits._index,hits.hits._routing"
 	var p page
 	body := []byte(`{"_source":false,"sort":["_doc"]}`)
 	if err := c.Client.PostJSON(ctx, fmt.Sprintf("/%s/_search?scroll=2m&size=%d&%s", esc, scrollPageSize, filter), bytes.NewReader(body), &p); err != nil {
 		return nil, fmt.Errorf("scrolling %s: %w", index, err)
 	}
-	ids := map[string]struct{}{}
+	ids := map[string]Loc{}
 	scrollID := p.ScrollID
 	defer func() {
 		if scrollID != "" {
@@ -52,7 +55,7 @@ func (c ClientCluster) IDs(ctx context.Context, index string) (map[string]struct
 	}()
 	for len(p.Hits.Hits) > 0 {
 		for _, h := range p.Hits.Hits {
-			ids[h.ID] = struct{}{}
+			ids[h.ID] = Loc{Index: h.Index, Routing: h.Routing}
 		}
 		next, _ := json.Marshal(map[string]string{"scroll": "2m", "scroll_id": scrollID})
 		p = page{}
@@ -66,14 +69,23 @@ func (c ClientCluster) IDs(ctx context.Context, index string) (map[string]struct
 	return ids, nil
 }
 
-// Docs fetches _source for ids with _mget, in batches, keeping only a digest of each so memory
-// stays proportional to the number of docs rather than their size.
-func (c ClientCluster) Docs(ctx context.Context, index string, ids []string) (map[string]DocInfo, error) {
+// Docs fetches _source with _mget by concrete index and routing, in batches, keeping only a digest
+// of each so memory stays proportional to the number of docs rather than their size. _mget on a
+// data stream name fails, and without its routing a routed doc may not be found.
+func (c ClientCluster) Docs(ctx context.Context, ids []string, locs map[string]Loc) (map[string]DocInfo, error) {
+	type ref struct {
+		Index   string `json:"_index"`
+		ID      string `json:"_id"`
+		Routing string `json:"routing,omitempty"`
+	}
 	out := make(map[string]DocInfo, len(ids))
-	path := "/" + url.PathEscape(index) + "/_mget"
 	for start := 0; start < len(ids); start += mgetBatchSize {
 		end := min(start+mgetBatchSize, len(ids))
-		body, _ := json.Marshal(map[string][]string{"ids": ids[start:end]})
+		refs := make([]ref, 0, end-start)
+		for _, id := range ids[start:end] {
+			refs = append(refs, ref{Index: locs[id].Index, ID: id, Routing: locs[id].Routing})
+		}
+		body, _ := json.Marshal(map[string][]ref{"docs": refs})
 		var resp struct {
 			Docs []struct {
 				ID     string          `json:"_id"`
@@ -81,12 +93,12 @@ func (c ClientCluster) Docs(ctx context.Context, index string, ids []string) (ma
 				Source json.RawMessage `json:"_source"`
 			} `json:"docs"`
 		}
-		if err := c.Client.PostJSON(ctx, path, bytes.NewReader(body), &resp); err != nil {
-			return nil, fmt.Errorf("fetching docs from %s: %w", index, err)
+		if err := c.Client.PostJSON(ctx, "/_mget", bytes.NewReader(body), &resp); err != nil {
+			return nil, fmt.Errorf("fetching docs: %w", err)
 		}
 		for _, d := range resp.Docs {
 			if !d.Found {
-				continue
+				return nil, fmt.Errorf("doc %s listed by the scroll was not found by _mget (index %s, routing %q)", d.ID, locs[d.ID].Index, locs[d.ID].Routing)
 			}
 			info, err := Digest(d.Source)
 			if err != nil {

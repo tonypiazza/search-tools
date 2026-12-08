@@ -253,3 +253,22 @@ func TestClient_Delete(t *testing.T) {
 		t.Errorf("body=%q err=%v", body, err)
 	}
 }
+
+func TestClient_SendClose(t *testing.T) {
+	var closed []bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		closed = append(closed, r.Close)
+		w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	c, _ := NewClient(ClientConfig{Host: srv.URL})
+	for _, close := range []bool{false, true} {
+		if _, err := c.Send(context.Background(), Request{Method: http.MethodGet, Path: "/", Close: close}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(closed) != 2 || closed[0] || !closed[1] {
+		t.Errorf("server saw Connection: close = %v, want [false true]", closed)
+	}
+}

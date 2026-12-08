@@ -32,25 +32,36 @@ type Config struct {
 	DeleteRatio      float64       // Fraction of source-generated _ids that get a delete
 	FollowupDelay    time.Duration // Minimum time between a write and its update or delete
 	GroundTruth      *GroundTruth  // Log of every request sent; nil for none
+
+	FailureRatio          float64 // Fraction of docs written with a value that conflicts with the mapping
+	FailureField          string  // Mapped numeric, date or boolean field of the write index to put that value in
+	SingleWriteQueryRatio float64 // Fraction of single writes with refresh, routing, op_type or pipeline parameters
+	Pipeline              string  // Ingest pipeline single writes may name; must exist on source and target
+	GzipBulkRatio         float64 // Fraction of bulk requests with a gzip-compressed body
+	NewConnectionRatio    float64 // Fraction of requests sent with Connection: close
+	DataStream            string  // Existing data stream to also write to; never gets updates or deletes
+	DataStreamRatio       float64 // Fraction of write requests sent to DataStream instead of the write index
 }
 
 // Stats holds workload execution statistics.
 type Stats struct {
-	Duration         time.Duration
-	DocsIndexed      int64
-	LastID           string // Highest ID assigned to a written doc (assigned even if the write failed); empty with auto IDs
-	QueriesExecuted  int64
-	WriteErrors      int64
-	ReadErrors       int64
-	ActualWriteRate  float64
-	ActualReadRate   float64
-	AvgWriteLatency  time.Duration
-	AvgReadLatency   time.Duration
-	SingleWrites     int64 // Single write requests that got a response below 400
-	Updates          int64 // Updates applied, by request or bulk line
-	Deletes          int64 // Deletes applied, by request or bulk line
-	FollowupErrors   int64
-	FollowupsPending int64 // Scheduled updates and deletes not sent when the run ended
+	Duration          time.Duration
+	DocsIndexed       int64
+	LastID            string // Highest ID assigned to a written doc (assigned even if the write failed); empty with auto IDs
+	QueriesExecuted   int64
+	WriteErrors       int64
+	ReadErrors        int64
+	ActualWriteRate   float64
+	ActualReadRate    float64
+	AvgWriteLatency   time.Duration
+	AvgReadLatency    time.Duration
+	SingleWrites      int64 // Single write requests that got a response below 400
+	Updates           int64 // Updates applied, by request or bulk line
+	Deletes           int64 // Deletes applied, by request or bulk line
+	FollowupErrors    int64
+	FollowupsPending  int64 // Scheduled updates and deletes not sent when the run ended
+	ConflictsSent     int64 // Docs written with a deliberate type conflict
+	ConflictsRejected int64 // Of those, docs the source rejected with 400
 }
 
 // workers holds what the writer, reader and follow-up goroutines share.
@@ -65,7 +76,7 @@ type workers struct {
 	docsIndexed, queriesExecuted, writeErrors, readErrors atomic.Int64
 	writeLatencySum, readLatencySum                       atomic.Int64 // nanoseconds
 	singles, updates, deletes, followupErrors             atomic.Int64
-	docSeq                                                atomic.Int64
+	docSeq, conflictsSent, conflictsRejected              atomic.Int64
 }
 
 func newWorkers(client *discover.Client, config Config, nextID *atomic.Int64) *workers {
@@ -176,21 +187,23 @@ func Run(ctx context.Context, client *discover.Client, config Config) (*Stats, e
 	}
 
 	return &Stats{
-		Duration:         duration,
-		DocsIndexed:      totalDocs,
-		LastID:           lastID(config.IDPrefix, nextID.Load()),
-		QueriesExecuted:  totalQueries,
-		WriteErrors:      w.writeErrors.Load(),
-		ReadErrors:       w.readErrors.Load(),
-		ActualWriteRate:  float64(totalDocs) / duration.Seconds(),
-		ActualReadRate:   float64(totalQueries) / duration.Seconds(),
-		AvgWriteLatency:  avgWriteLat,
-		AvgReadLatency:   avgReadLat,
-		SingleWrites:     w.singles.Load(),
-		Updates:          w.updates.Load(),
-		Deletes:          w.deletes.Load(),
-		FollowupErrors:   w.followupErrors.Load(),
-		FollowupsPending: int64(w.followups.pending()),
+		Duration:          duration,
+		DocsIndexed:       totalDocs,
+		LastID:            lastID(config.IDPrefix, nextID.Load()),
+		QueriesExecuted:   totalQueries,
+		WriteErrors:       w.writeErrors.Load(),
+		ReadErrors:        w.readErrors.Load(),
+		ActualWriteRate:   float64(totalDocs) / duration.Seconds(),
+		ActualReadRate:    float64(totalQueries) / duration.Seconds(),
+		AvgWriteLatency:   avgWriteLat,
+		AvgReadLatency:    avgReadLat,
+		SingleWrites:      w.singles.Load(),
+		Updates:           w.updates.Load(),
+		Deletes:           w.deletes.Load(),
+		FollowupErrors:    w.followupErrors.Load(),
+		FollowupsPending:  int64(w.followups.pending()),
+		ConflictsSent:     w.conflictsSent.Load(),
+		ConflictsRejected: w.conflictsRejected.Load(),
 	}, nil
 }
 
